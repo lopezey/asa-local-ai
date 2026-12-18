@@ -863,9 +863,14 @@ async function autoScanGuildStyle(guild:import("discord.js").Guild){
   const textChannels=[...guild.channels.cache.values()]
     .filter(ch=>ch.type===ChannelType.GuildText&&ch.permissionsFor(me)?.has(["ViewChannel","ReadMessageHistory"]))
     .slice(0,6);
-  let totalRead=0, totalLearned=0, scannedChannels=0;
+  let totalRead=0, totalLearned=0, totalCorpus=0, scannedChannels=0;
+  const needCorpus=corpus.size<150;
   for(const ch of textChannels){
     if(!("messages" in ch))continue;
+    if(needCorpus){
+      const bf=await backfillChannel(ch as unknown as FetchableChannel,corpus,{botName:name,botId:guild.client.user.id,maxMessages:300}).catch(()=>({added:0}));
+      totalCorpus+=bf.added;
+    }
     const fetched=await ch.messages.fetch({limit:75}).catch(()=>null);
     if(!fetched)continue;
     const lines:string[]=[];
@@ -879,8 +884,8 @@ async function autoScanGuildStyle(guild:import("discord.js").Guild){
       totalLearned+=store.ingestBatch(lines.reverse(),"text",name);
     }
   }
-  if(totalRead>0){
-    console.log(`Style auto-scan: read ${totalRead} messages across ${scannedChannels} channel(s), learned ${totalLearned} style samples.`);
+  if(totalRead>0||totalCorpus>0){
+    console.log(`Style auto-scan: read ${totalRead} messages across ${scannedChannels} channel(s), learned ${totalLearned} style samples, indexed ${totalCorpus} corpus lines.`);
   }
 }
 async function registerCommands(guild:import("discord.js").Guild){

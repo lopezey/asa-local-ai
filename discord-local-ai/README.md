@@ -104,7 +104,6 @@ npm start
 - **Too slow while gaming:** Use /mode Name; try tiny.en and a smaller Ollama model. Monitor Task Manager and `ollama ps`. No guaranteed latency: local GPU load, CPU load, talking length and Discord networking all affect response time.
 - **Bot disconnects:** Use `/status` to check the reason. The bot allows 30 seconds for a dropped connection to recover. It ends a call on removal, a forced move, an empty channel or the session time limit. Use `/join` for a new call.
 - **Overlapping talk:** Separate per-user decoding allows speaker identification, but transcription is serialized for CPU efficiency. Long continuous utterances are capped at 16 sec and very busy calls may drop older work instead of building an unbounded backlog.
-- **Not exactly Dessa:** This is a turn-based local STT/LLM/TTS pipeline. Kokoro is expressive but cannot reproduce Dessa's full-duplex spontaneous laughter or the exact voice. It does not retain memory across calls.
 
 ## Implementation checks
 
