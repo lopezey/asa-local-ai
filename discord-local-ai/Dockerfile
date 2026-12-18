@@ -11,7 +11,7 @@ COPY --from=ollama_bin /bin/ollama /usr/local/bin/ollama
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     python3 python3-venv python3-pip python3-dev \
-    ffmpeg espeak-ng libsndfile1 build-essential curl ca-certificates \
+    ffmpeg espeak-ng libsndfile1 build-essential git curl ca-certificates \
   && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
