@@ -26,3 +26,11 @@ jobs:
           tags: ghcr.io/${{ github.repository_owner }}/asa-local-ai:latest
           cache-from: type=gha
           cache-to: type=gha,mode=max
+      - uses: docker/build-push-action@v6
+        with:
+          context: ./discord-local-ai
+          push: true
+          build-args: CPU_ONLY=true
+          tags: ghcr.io/${{ github.repository_owner }}/asa-local-ai:cpu
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

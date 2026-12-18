@@ -1,7 +1,7 @@
 <?xml version="1.0"?>
 <Container version="2">
   <Name>Asa-Local-AI</Name>
-  <Repository>ghcr.io/lopezey/asa-local-ai:latest</Repository>
+  <Repository>ghcr.io/lopezey/asa-local-ai:cpu</Repository>
   <Registry>https://github.com/lopezey/asa-local-ai/pkgs/container/asa-local-ai</Registry>
   <Network>bridge</Network>
   <MyIP/>
