@@ -1,6 +1,6 @@
 <?xml version="1.0"?>
 <Container version="2">
-  <Name>Asa-Local-AI</Name>
+  <Name>AsaBot</Name>
   <Repository>ghcr.io/lopezey/asa-local-ai:cpu</Repository>
   <Registry>https://github.com/lopezey/asa-local-ai/pkgs/container/asa-local-ai</Registry>
   <Network>bridge</Network>
@@ -37,6 +37,13 @@ Set OLLAMA_MODEL=auto and WHISPER_MODEL=auto to automatically pick the best mode
   <Config Name="Image Backend" Target="IMAGE_BACKEND" Default="pollinations" Mode="" Description="pollinations (free cloud, 0% CPU), sd-turbo (local CPU, requires diffusers), comfyui (GPU host), or off." Type="Variable" Display="always" Required="false" Mask="false">pollinations</Config>
   <Config Name="Pollinations API Key" Target="POLLINATIONS_API_KEY" Default="" Mode="" Description="Optional. Without it Pollinations allows 1 image every 45 seconds per network. Get one at https://enter.pollinations.ai" Type="Variable" Display="always" Required="false" Mask="true"></Config>
   <Config Name="ComfyUI Image Generation" Target="COMFYUI_ENABLED" Default="false" Mode="" Description="Set false on CPU-only servers, or true with COMFYUI_URL pointing to a GPU host." Type="Variable" Display="always" Required="false" Mask="false">false</Config>
+  <Config Name="Wrapped Channel ID" Target="WRAPPED_CHANNEL_ID" Default="" Mode="" Description="Optional. Channel for the automatic monthly Asa Wrapped (1st of the month) and yearly one (January 1st). /wrapped works without it." Type="Variable" Display="always" Required="false" Mask="false"></Config>
+  <Config Name="Unraid Status (read only)" Target="/host/emhttp" Default="/var/local/emhttp" Mode="ro" Description="Optional. Lets Asa watch disk temperatures, space, errors and parity checks." Type="Path" Display="always" Required="false" Mask="false">/var/local/emhttp</Config>
+  <Config Name="Docker Socket (read only)" Target="/var/run/docker.sock" Default="/var/run/docker.sock" Mode="ro" Description="Optional. Lets Asa see container status and memory. She only reads, but this socket can control Docker: remove it if you don't want that." Type="Path" Display="always" Required="false" Mask="false">/var/run/docker.sock</Config>
+  <Config Name="Server Alert Channel ID" Target="BUTLER_CHANNEL_ID" Default="" Mode="" Description="Optional. Channel for server alerts. Empty sends them as DMs." Type="Variable" Display="always" Required="false" Mask="false"></Config>
+  <Config Name="Server Owner Discord IDs" Target="BUTLER_USER_IDS" Default="" Mode="" Description="Optional. Comma-separated Discord user ids allowed to ask about the server and get alert DMs. Defaults to the Discord server's owner." Type="Variable" Display="always" Required="false" Mask="false"></Config>
+  <Config Name="Telegram Bot Token" Target="TELEGRAM_BOT_TOKEN" Default="" Mode="" Description="Optional. From @BotFather. Lets linked people text Asa on Telegram." Type="Variable" Display="always" Required="false" Mask="true"></Config>
+  <Config Name="Telegram Links" Target="TELEGRAM_LINKS" Default="" Mode="" Description="Optional. telegram_id:discord_id pairs, comma separated. Message the bot once to learn your Telegram id." Type="Variable" Display="always" Required="false" Mask="false"></Config>
   <Config Name="Memory &amp; Style Data" Target="/app/data" Default="/mnt/user/appdata/asa-local-ai/data" Mode="rw" Description="Persistent memory facts and learned server style." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/asa-local-ai/data</Config>
   <Config Name="Speech Models Cache" Target="/app/speech/models" Default="/mnt/user/appdata/asa-local-ai/speech-models" Mode="rw" Description="Cached Whisper and Kokoro voice models." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/asa-local-ai/speech-models</Config>
   <Config Name="Ollama Models Cache" Target="/app/ollama_models" Default="/mnt/user/appdata/asa-local-ai/ollama" Mode="rw" Description="Downloaded Ollama LLM weights." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/asa-local-ai/ollama</Config>

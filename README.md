@@ -1,8 +1,8 @@
 <div align="center">
   <img src="assets/asa-plushie.png" alt="Asa Plushie Logo" width="160" />
 
-  <h1>Asa — Local Multimodal Discord AI</h1>
-  <p><strong>Real-time voice calls, @mention &amp; DM chat, vision, live web search, image/meme generation, voice cloning, and adaptive group-style learning — running locally on Windows or Unraid.</strong></p>
+  <h1>AsaBot</h1>
+  <p><strong>A local, multimodal Discord AI: real-time voice calls, @mention &amp; DM chat, vision, live web search, image and meme generation, voice cloning, and group-style learning. Runs on Windows or Unraid.</strong></p>
 
   <p>
     <img src="https://img.shields.io/badge/Node.js-24_LTS-339933?style=flat-square&logo=nodedotjs&logoColor=white" alt="Node 24" />
@@ -10,7 +10,7 @@
     <img src="https://img.shields.io/badge/Python-3.11-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python 3.11" />
     <img src="https://img.shields.io/badge/.NET-8_Tray_App-512BD4?style=flat-square&logo=dotnet&logoColor=white" alt=".NET 8" />
     <img src="https://img.shields.io/badge/Docker-GHCR_CPU_%26_GPU-2496ED?style=flat-square&logo=docker&logoColor=white" alt="Docker" />
-    <img src="https://img.shields.io/badge/Tests-72_Passing-2ea44f?style=flat-square" alt="72 Tests Passing" />
+    <img src="https://img.shields.io/badge/Tests-85_Passing-2ea44f?style=flat-square" alt="85 Tests Passing" />
   </p>
 
   <p>
@@ -36,6 +36,10 @@
 | **Image & Meme Gen** | Supports local **ComfyUI (SDXL)** on GPU, local **SD-Turbo** (`/imagine` endpoint), or zero-CPU **Pollinations**, with Impact meme captions overlaid locally via Pillow. |
 | **Live Web + Wiki Search** | Queries Bing RSS, Google News RSS, Steam News, and Wikipedia—and extracts readable text from wiki pages so answers stay current across any franchise. |
 | **Group Style Learning** | Auto-scans channel history into a TF-IDF phrasing corpus (`corpus.jsonl`) and style profile (`store.json`) to mirror your server's cadence, slang, and emoji rate. |
+| **Asa Wrapped** | `/wrapped` recaps any month or year from the saved chat: top yappers, signature words, top reactions, the most-reacted message and roast awards. Posts itself on the 1st of each month (and a yearly one on January 1st) when `WRAPPED_CHANNEL_ID` is set. |
+| **Who Said It?** | `/whosaid` quotes a real line from a public channel; people guess the author with buttons. 2 points for the first right guess, 1 after, with a saved leaderboard. |
+| **Server Butler** | On Unraid she watches disks (temperature, space, errors), parity checks and Docker containers, and messages you when something changes. Ask her "is plex down?" or "what's eating my ram?", or run `/server`. Read-only. |
+| **Telegram** | Text her from your phone with the same memory and personality; the conversation is shared with your Discord DMs. Only linked accounts get answers. |
 | **Native Windows Tray App** | C# / .NET 8 launcher ([`launcher/`](discord-local-ai/launcher)) using a Windows Job Object so Task Manager groups all child processes under **Asa** and exits cleanly together. |
 
 ---
@@ -70,13 +74,17 @@ flowchart LR
 │   │   ├── memory.ts         # Persistent facts, emoji rate & server style profile
 │   │   ├── corpus.ts         # TF-IDF phrasing retrieval + style model
 │   │   ├── policy.ts         # Prompts, turn-taking, barge-in & disambiguation rules
+│   │   ├── wrapped.ts        # Asa Wrapped monthly/yearly recaps
+│   │   ├── whosaid.ts        # "Who said it?" game and leaderboard
+│   │   ├── butler.ts         # Unraid disk, parity & Docker watcher
+│   │   ├── telegram.ts       # Telegram long-polling bridge
 │   │   ├── trainer.ts        # Local web UI for style training & evaluation
 │   │   └── amphion/          # Full-duplex 20 ms WebSocket bridge for AmphionLive-1.0
 │   ├── speech/server.py      # Local Python HTTP server (faster-whisper + kokoro-onnx + luxtts)
 │   ├── launcher/             # .NET 8 Windows tray app (Asa.csproj, Program.cs, asa.ico)
 │   ├── tools/                # Style training, backfill, meme captioning & voice ref scripts
 │   ├── Dockerfile            # Single-container Linux image (:cpu & :latest)
-│   └── tests/                # 72 automated unit & integration tests
+│   └── tests/                # 85 automated unit & integration tests
 ├── docker-compose.yml        # Multi-service Docker Compose setup
 ├── Start Asa.cmd             # Windows direct launcher
 ├── Train Asa.cmd             # Launch local style trainer UI
@@ -101,6 +109,9 @@ flowchart LR
 | `/memory` | View, add, forget, or clear persistent cross-session memories |
 | `/style` | Inspect, scan channel history, feed samples, or toggle style mirroring |
 | `/status` | Show voice connection state, active voice/mode, and reply latency |
+| `/wrapped` | Asa Wrapped for last month, this month, this year, or any past year |
+| `/whosaid` | Play a round of Who Said It?, or show the leaderboard |
+| `/server` | Home server status: disks, parity, containers and RAM (owner only) |
 
 ---
 
@@ -127,7 +138,7 @@ Set `OLLAMA_MODEL=auto` and `WHISPER_MODEL=auto` to let Asa pick the right model
    mkdir -p /boot/config/plugins/dockerMan/templates-user
    curl -fsSL https://raw.githubusercontent.com/lopezey/asa-local-ai/main/unraid/my-asa-local-ai.xml -o /boot/config/plugins/dockerMan/templates-user/my-asa-local-ai.xml
    ```
-2. In Unraid **Docker → Add Container**, pick **`Asa-Local-AI`**, paste your `DISCORD_TOKEN` and `DISCORD_GUILD_ID`, and click **Apply**.
+2. In Unraid **Docker → Add Container**, pick **`AsaBot`**, paste your `DISCORD_TOKEN` and `DISCORD_GUILD_ID`, and click **Apply**.
    - Uses `ghcr.io/lopezey/asa-local-ai:cpu` (~2 GB smaller for CPU-only Unraid) or `:latest` for GPU passthrough.
    - Full walkthrough in [UNRAID.md](UNRAID.md).
 

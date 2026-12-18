@@ -1,5 +1,6 @@
 import { Client, GatewayIntentBits, Partials, Events, SlashCommandBuilder, ChannelType,
-  AttachmentBuilder, MessageFlags, type VoiceBasedChannel, type ChatInputCommandInteraction,
+  AttachmentBuilder, MessageFlags, PermissionFlagsBits, ActionRowBuilder, ButtonBuilder, ButtonStyle,
+  type ButtonInteraction, type Guild, type VoiceBasedChannel, type ChatInputCommandInteraction,
   type VoiceState, type Message as DiscordMessage } from "discord.js";
 import { joinVoiceChannel, entersState, VoiceConnectionStatus, createAudioPlayer,
   createAudioResource, AudioPlayerStatus, StreamType, EndBehaviorType,
@@ -23,6 +24,10 @@ import { corpus, backfillChannel, stripCopiedLines, allLinesCopied, overusedWord
 import { needsWebSearch, webSearch, formatSearchContext, fetchImageAsBase64,
   isImageAttachment, isAudioAttachment, wantsVoiceNoteReply, pcm24kToWav,
   decodeAudioUrlTo16kPcm } from "./media.ts";
+import { computeWrapped, formatWrapped, monthPeriod, yearPeriod, dueRecaps, loadWrappedState, saveWrappedState, type Period, type Award } from "./wrapped.ts";
+import { pickRound, scoreRound, loadScores, saveScores, leaderboard } from "./whosaid.ts";
+import { butlerConfig, takeSnapshot, describeSnapshot, diffAlerts, newAlertMemory, asksAboutServer, type Snapshot } from "./butler.ts";
+import { TelegramBridge, parseLinks, type TelegramIncoming, type TelegramReply } from "./telegram.ts";
 import { parseImagineIntent, generateComfyImage, planVisualRequest, extractEmbeddedImagine, asksForVisual, conversationContext, ImageCooldownError, ImageRefusedError, sexualImageRequest } from "./comfy.ts";
 
 const token=process.env.DISCORD_TOKEN, guildId=process.env.DISCORD_GUILD_ID;
@@ -106,6 +111,14 @@ const commands=[
       ))
     .addStringOption(o=>o.setName("text").setDescription("Sample message when using Sample").setRequired(false).setMaxLength(200)),
   new SlashCommandBuilder().setName("status").setDescription("Show listening status, conversation mode and voice"),
+  new SlashCommandBuilder().setName("wrapped").setDescription("Asa Wrapped: a recap of the server's chat")
+    .addStringOption(o=>o.setName("period").setDescription("Which recap").setRequired(true)
+      .addChoices({name:"Last month",value:"last-month"},{name:"This month so far",value:"this-month"},{name:"This year so far",value:"this-year"},{name:"A past year",value:"year"}))
+    .addIntegerOption(o=>o.setName("year").setDescription("The year, for A past year (e.g. 2025)").setRequired(false).setMinValue(2015).setMaxValue(2100)),
+  new SlashCommandBuilder().setName("whosaid").setDescription("Who said it? Guess who wrote a real line from the chat")
+    .addStringOption(o=>o.setName("action").setDescription("Play a round or see the scores").setRequired(false)
+      .addChoices({name:"Play a round",value:"play"},{name:"Leaderboard",value:"leaderboard"})),
+  new SlashCommandBuilder().setName("server").setDescription("Home server status: disks, parity, containers and RAM"),
 ];
 let current:Call|AmphionCall|undefined, joining=false, historyScanning=false;
 let lastEnd="No calls since startup.";
@@ -321,6 +334,9 @@ class Call {
 }
 async function handle(i:ChatInputCommandInteraction){
   if(i.guildId!==guildId||!i.inGuild())return;
+  if(i.commandName==="wrapped")return wrappedCommand(i);
+  if(i.commandName==="whosaid")return whoSaidCommand(i);
+  if(i.commandName==="server")return serverCommand(i);
   const member=await i.guild!.members.fetch(i.user.id);
   const channel=member.voice.channel;
   const reply=(content:string)=>i.reply({content,flags:MessageFlags.Ephemeral});
@@ -710,7 +726,8 @@ async function handleChatMessage(msg:DiscordMessage,chimeIn=false){
         describedImages.add(imageAttUrl);
         if(describedImages.size>200)describedImages.delete(describedImages.values().next().value!);
       }
-      const searchResults=!isTestRun&&needsWebSearch(said)?await webSearch(said):[];
+      const serverInfo=!isTestRun&&!chimeIn?await serverContextFor(said,msg.author.id):"";
+      const searchResults=!isTestRun&&!serverInfo&&needsWebSearch(said)?await webSearch(said):[];
       const now=Date.now();
       for(const [key,thread] of chatThreads){
         if(now-thread.updated>3_600_000)chatThreads.delete(key);
@@ -728,7 +745,7 @@ async function handleChatMessage(msg:DiscordMessage,chimeIn=false){
       const allowVisual=!chimeIn&&asksForVisual(said);
       const sys=textSystemPrompt(name,allowVisual,said+" "+(replyingTo?.said||""))+
         (isTestRun?"":store.memoryPromptSection(name))+examples.section+
-        formatSearchContext(searchResults)+catchupContext+recentChat+style+(group?preferences.prompt():"")+silverContext(said,replyingTo?.said);
+        formatSearchContext(searchResults)+serverInfo+catchupContext+recentChat+style+(group?preferences.prompt():"")+silverContext(said,replyingTo?.said);
 
       // Words she keeps reusing across recent replies ("chopped" every time): tell her to give them a rest.
       const ownEarlier=existing.filter(m=>m.role==="assistant").map(m=>m.content);
@@ -908,6 +925,7 @@ async function maybeReact(msg:DiscordMessage){
   await msg.react(emoji).catch(()=>{});
 }
 client.on(Events.InteractionCreate,async i=>{
+  if(i.isButton()&&i.customId.startsWith("ws:")){void whoSaidGuess(i).catch(err=>console.error("Who said it guess failed:",(err as Error).message));return}
   if(!i.isChatInputCommand())return;
   try{await handle(i)}catch(err){
     console.error("Command error:",(err as Error).message);
@@ -948,11 +966,259 @@ async function autoScanGuildStyle(guild:import("discord.js").Guild){
     console.log(`Style auto-scan: read ${totalRead} messages across ${scannedChannels} channel(s), learned ${totalLearned} style samples, indexed ${totalCorpus} corpus lines.`);
   }
 }
+// ---- Shared helpers for Wrapped, Who said it?, the server butler and Telegram ----
+
+const memberNames=new Map<string,{name:string;at:number}>();
+/** Display names for user ids (cached 10 min). Fetched one by one, which needs no privileged intent. */
+async function namesFor(guild:Guild,ids:string[]):Promise<Map<string,string|null>>{
+  const out=new Map<string,string|null>();
+  await Promise.all([...new Set(ids)].map(async id=>{
+    const hit=memberNames.get(id);
+    if(hit&&Date.now()-hit.at<600_000){out.set(id,hit.name||null);return}
+    const m=await guild.members.fetch(id).catch(()=>null);
+    memberNames.set(id,{name:m?.displayName||"",at:Date.now()});
+    out.set(id,m?.displayName||null);
+  }));
+  return out;
+}
+/** Only channels everyone can read: lines from private channels never get quoted elsewhere. */
+function publicChannel(guild:Guild,channelId:string):boolean{
+  const ch=guild.channels.cache.get(channelId);
+  if(!ch||!("permissionsFor" in ch))return false;
+  return !!ch.permissionsFor(guild.roles.everyone)?.has(PermissionFlagsBits.ViewChannel);
+}
+
+// ---- Asa Wrapped ----
+
+async function wrappedRoasts(awards:Award[],nameOf:(id:string)=>string):Promise<Record<string,string>>{
+  if(!awards.length||isTestRun)return {};
+  const list=awards.map(a=>`${a.title}: ${nameOf(a.userId)} (${a.detail})`).join("\n");
+  const raw=await chatReply([
+    {role:"system",content:textSystemPrompt(name,false)+"\nYou're handing out joke awards in the group chat recap. For each award line, write one short lowercase roast (under 12 words) of the winner, in the group's voice. Reply with exactly one line per award, formatted `award title: roast`, nothing else."},
+    {role:"user",content:list}],AbortSignal.timeout(chatTimeoutMs)).catch(()=>"");
+  const roasts:Record<string,string>={};
+  for(const line of raw.split("\n")){
+    const a=awards.find(x=>line.toLowerCase().replace(/[*_]/g,"").trim().startsWith(x.title.toLowerCase()+":"));
+    const text=a?cleanChatReply(line.slice(line.indexOf(":")+1)).replace(/\n/g," ").trim():"";
+    if(a&&text&&!sexualImageRequest(text))roasts[a.title]=text.slice(0,120);
+  }
+  return roasts;
+}
+async function buildWrapped(guild:Guild,period:Period):Promise<string>{
+  const stats=computeWrapped(corpus.allMessages(),period,{excludeIds:[client.user!.id],isPublic:id=>publicChannel(guild,id)});
+  const ids=[...stats.topPeople.slice(0,5).map(p=>p.userId),...stats.signatureWords.slice(0,6).map(w=>w.userId),
+    ...stats.awards.map(a=>a.userId),...(stats.mostReacted?[stats.mostReacted.entry.authorId]:[])];
+  const names=await namesFor(guild,ids);
+  const nameOf=(id:string)=>names.get(id)||"someone who left";
+  const roasts=stats.messages>=20?await wrappedRoasts(stats.awards,nameOf):{};
+  return formatWrapped(stats,nameOf,{guildId:guild.id,botName:name,roasts});
+}
+async function wrappedCommand(i:ChatInputCommandInteraction){
+  const choice=i.options.getString("period",true);
+  const now=new Date();
+  let period:Period;
+  if(choice==="last-month")period=monthPeriod(now,-1);
+  else if(choice==="this-month")period=monthPeriod(now,0);
+  else if(choice==="this-year")period={...yearPeriod(now.getFullYear()),label:`${now.getFullYear()} so far`};
+  else{
+    const year=i.options.getInteger("year",false);
+    if(!year)return i.reply({content:"pick a year too, like `/wrapped period:A past year year:2025`",flags:MessageFlags.Ephemeral});
+    period=yearPeriod(year);
+  }
+  await i.deferReply();
+  await i.editReply({content:await buildWrapped(i.guild!,period),allowedMentions:{parse:[]}});
+}
+function startWrappedSchedule(guild:Guild){
+  const channelId=process.env.WRAPPED_CHANNEL_ID;
+  if(!channelId)return;
+  const tick=async()=>{
+    const state=loadWrappedState();
+    for(const period of dueRecaps(new Date(),state.posted)){
+      const ch=await guild.channels.fetch(channelId).catch(()=>null);
+      if(!ch||!ch.isTextBased())return console.warn("WRAPPED_CHANNEL_ID isn't a text channel Asa can see.");
+      await ch.send({content:await buildWrapped(guild,period),allowedMentions:{parse:[]}});
+      state.posted.push(period.key);
+      saveWrappedState(state);
+      console.log("Posted Asa Wrapped for "+period.label);
+    }
+  };
+  setInterval(()=>void tick().catch(err=>console.error("Wrapped post failed:",(err as Error).message)),3_600_000);
+  void tick().catch(err=>console.error("Wrapped post failed:",(err as Error).message));
+}
+
+// ---- Who said it? ----
+
+const WHO_SAID_MS=30_000;
+const whoSaidRounds=new Map<string,{id:string;authorId:string;choices:string[];guesses:Map<string,string>}>();
+async function whoSaidCommand(i:ChatInputCommandInteraction){
+  const guild=i.guild!;
+  const board=loadScores();
+  if(i.options.getString("action",false)==="leaderboard"){
+    const names=await namesFor(guild,Object.keys(board.points));
+    return i.reply({content:leaderboard(board,id=>names.get(id)||"someone who left"),allowedMentions:{parse:[]}});
+  }
+  if(whoSaidRounds.has(i.channelId))return i.reply({content:"a round's already going in here",flags:MessageFlags.Ephemeral});
+  await i.deferReply();
+  const entries=corpus.allMessages().filter(e=>e.authorId!==client.user!.id);
+  const counts=new Map<string,number>();
+  for(const e of entries)counts.set(e.authorId,(counts.get(e.authorId)||0)+1);
+  const names=await namesFor(guild,[...counts.entries()].filter(([,n])=>n>=10).map(([id])=>id));
+  const round=pickRound(entries,{isMember:id=>!!names.get(id),isPublic:id=>publicChannel(guild,id),recent:new Set(board.recent)});
+  if(!round)return void i.editReply("not enough saved chat to play yet. run `/style action:History all` first");
+  const id=Date.now().toString(36);
+  const state={id,authorId:round.quote.authorId,choices:round.choices,guesses:new Map<string,string>()};
+  whoSaidRounds.set(i.channelId,state);
+  const row=new ActionRowBuilder<ButtonBuilder>().addComponents(round.choices.map((uid,n)=>
+    new ButtonBuilder().setCustomId(`ws:${id}:${n}`).setLabel((names.get(uid)||"?").slice(0,80)).setStyle(ButtonStyle.Secondary)));
+  const ends=Math.floor((Date.now()+WHO_SAID_MS)/1000);
+  const quote=`**who said it?** 🤔\n> ${round.quote.text}\nguess before <t:${ends}:R>`;
+  await i.editReply({content:quote,components:[row],allowedMentions:{parse:[]}});
+  setTimeout(()=>void(async()=>{
+    whoSaidRounds.delete(i.channelId);
+    const guesses=[...state.guesses.entries()].map(([userId,choice])=>({userId,choice}));
+    const points=scoreRound(state.authorId,guesses);
+    const fresh=loadScores();
+    for(const [uid,p] of points)fresh.points[uid]=(fresh.points[uid]||0)+p;
+    fresh.rounds++;
+    fresh.recent.push(round.quote.id);
+    saveScores(fresh);
+    const winners=await namesFor(guild,[...points.keys()]);
+    const when=`<t:${Math.floor(round.quote.ts/1000)}:D>`;
+    const result=points.size?"got it: "+[...points.entries()].map(([uid,p])=>`${winners.get(uid)||"?"} (+${p})`).join(", "):
+      guesses.length?"nobody got it 💀":"nobody even guessed 💀";
+    await i.editReply({content:`**who said it?**\n> ${round.quote.text}\nit was **${names.get(state.authorId)||"?"}** (${when})\n${result}`,components:[],allowedMentions:{parse:[]}});
+  })().catch(err=>console.error("Who said it round failed:",(err as Error).message)),WHO_SAID_MS);
+}
+async function whoSaidGuess(i:ButtonInteraction){
+  const [,id,idx]=i.customId.split(":");
+  const state=whoSaidRounds.get(i.channelId);
+  if(!state||state.id!==id)return i.reply({content:"that round's over",flags:MessageFlags.Ephemeral});
+  if(i.user.id===state.authorId)return i.reply({content:"you can't guess your own line lol",flags:MessageFlags.Ephemeral});
+  if(state.guesses.has(i.user.id))return i.reply({content:"you already locked in",flags:MessageFlags.Ephemeral});
+  state.guesses.set(i.user.id,state.choices[Number(idx)]);
+  return i.reply({content:"locked in",flags:MessageFlags.Ephemeral});
+}
+
+// ---- Server butler ----
+
+const butler=butlerConfig();
+let lastSnapshot:Snapshot|undefined;
+/** People allowed to see server status: BUTLER_USER_IDS, or the Discord server's owner. */
+function butlerAllowed(userId:string):boolean{
+  const ids=(process.env.BUTLER_USER_IDS||"").split(/[,\s]+/).filter(Boolean);
+  if(ids.length)return ids.includes(userId);
+  return client.guilds.cache.get(guildId!)?.ownerId===userId;
+}
+async function serverContextFor(said:string,userId:string):Promise<string>{
+  if(!butler.enabled||!butlerAllowed(userId)||!asksAboutServer(said,lastSnapshot?.serverName))return "";
+  const snap=await takeSnapshot(butler,/\b(?:ram|memory|eating|using|usage|hog\w*)\b/i.test(said)).catch(()=>null);
+  if(!snap)return "";
+  return `\nLive status of ${snap.serverName}, the home server you run on (they're asking about it; answer from this, plainly, in your own voice):\n${describeSnapshot(snap)}`;
+}
+async function serverCommand(i:ChatInputCommandInteraction){
+  if(!butlerAllowed(i.user.id))return i.reply({content:"that's for the server owner",flags:MessageFlags.Ephemeral});
+  if(!butler.enabled)return i.reply({content:"I can't see the server yet. Mount Unraid's /var/local/emhttp and /var/run/docker.sock read-only (see UNRAID.md).",flags:MessageFlags.Ephemeral});
+  await i.deferReply({flags:MessageFlags.Ephemeral});
+  const snap=await takeSnapshot(butler,true);
+  await i.editReply("```\n"+describeSnapshot(snap).slice(0,1900)+"\n```");
+}
+function startButler(guild:Guild){
+  if(!butler.enabled)return;
+  const memory=newAlertMemory();
+  const tick=async()=>{
+    const snap=await takeSnapshot(butler);
+    const alerts=diffAlerts(lastSnapshot,snap,butler,memory);
+    lastSnapshot=snap;
+    if(!alerts.length)return;
+    const text=`**${snap.serverName}**\n`+alerts.join("\n");
+    const channelId=process.env.BUTLER_CHANNEL_ID;
+    if(channelId){
+      const ch=await guild.channels.fetch(channelId).catch(()=>null);
+      if(ch?.isTextBased())return void await ch.send({content:text,allowedMentions:{parse:[]}});
+    }
+    const ids=(process.env.BUTLER_USER_IDS||guild.ownerId).split(/[,\s]+/).filter(Boolean);
+    for(const id of ids){
+      const user=await client.users.fetch(id).catch(()=>null);
+      await user?.send(text).catch(()=>console.warn("Couldn't DM a server alert to "+id));
+    }
+  };
+  console.log(`Server butler watching (${butler.stateDir?"Unraid state":"no Unraid state"}, ${butler.socket?"Docker":"no Docker"}).`);
+  setInterval(()=>void tick().catch(err=>console.error("Server check failed:",(err as Error).message)),butler.intervalMs);
+  void tick().catch(err=>console.error("Server check failed:",(err as Error).message));
+}
+
+// ---- Telegram ----
+
+const TELEGRAM_NOTE="\nThis message came from Telegram on their phone. It's the same conversation as your Discord DMs with them.";
+async function telegramReply(m:TelegramIncoming):Promise<TelegramReply>{
+  const guild=client.guilds.cache.get(guildId!);
+  const member=guild?await guild.members.fetch(m.discordUserId).catch(()=>null):null;
+  const speaker=(member?.displayName||"them").slice(0,64);
+  // Same thread as their Discord DMs, so a conversation carries over between the two.
+  const dm=await (await client.users.fetch(m.discordUserId)).createDM();
+  const key=dm.id;
+  const said=m.text.slice(0,700);
+  store.checkExplicitRemember(speaker,said);
+  if(asksForVisual(said)&&sexualImageRequest(said))return {text:REFUSE_LINE};
+  const run=chatChain.then(async():Promise<TelegramReply>=>{
+    const thread=chatThreads.get(key)?.messages||[];
+    const userTurn:Message={role:"user",content:JSON.stringify({speaker,said})};
+    const imagine=parseImagineIntent(said,false);
+    if(imagine){
+      const plan=await planVisualRequest(said,imagine.isMeme,undefined,conversationContext(thread,name));
+      try{
+        const png=await generateComfyImage({prompt:plan.scene,memeTop:plan.memeTop,memeBottom:plan.memeBottom});
+        chatThreads.set(key,{updated:Date.now(),messages:[...thread,userTurn,{role:"assistant" as const,content:`[sent a picture: ${plan.scene}]`}].slice(-16)});
+        return {image:png};
+      }catch(err){
+        if(err instanceof ImageRefusedError)return {text:REFUSE_LINE};
+        if(err instanceof ImageCooldownError)return {text:COOLDOWN_LINE};
+        throw err;
+      }
+    }
+    const serverInfo=await serverContextFor(said,m.discordUserId);
+    const searchResults=!serverInfo&&needsWebSearch(said)?await webSearch(said):[];
+    const learnStyle=store.styleEnabled;
+    const examples=learnStyle?corpus.examplesFor(said):{section:"",lines:[] as string[]};
+    const group=learnStyle?corpus.styleModel():undefined;
+    const style=(group?(group.prompt()||store.stylePromptSection("text",false)):"")+store.emojiPromptHint();
+    let sys=textSystemPrompt(name,false,said)+store.memoryPromptSection(name)+examples.section+formatSearchContext(searchResults)+serverInfo+style+TELEGRAM_NOTE;
+    let raw=await chatReply([{role:"system",content:sys},...thread,userTurn],AbortSignal.timeout(chatTimeoutMs));
+    const searchReq=raw.match(/^\s*\[\[\s*SEARCH\s*:\s*([^\]]+?)\s*\]\]\s*$/i);
+    if(searchReq&&process.env.WEB_SEARCH!=="false"){
+      sys+=formatSearchContext(await webSearch(searchReq[1].trim()))+NO_MORE_SEARCH;
+      raw=await chatReply([{role:"system",content:sys},...thread,userTurn],AbortSignal.timeout(chatTimeoutMs));
+    }
+    const out=cleanChatReply((extractEmbeddedImagine(raw)?.cleanReply??raw).replace(/\[\[\s*SEARCH\s*:[^\]]*\]\]/gi,"")).trim()||"lol";
+    chatThreads.set(key,{updated:Date.now(),messages:[...thread,userTurn,{role:"assistant" as const,content:out}].slice(-16)});
+    void maybeExtractMemoryFact(speaker,said);
+    return {text:out};
+  });
+  chatChain=run.then(()=>{},()=>{});
+  return run;
+}
+function startTelegram(){
+  const token=process.env.TELEGRAM_BOT_TOKEN;
+  if(!token||isTestRun)return;
+  const bridge=new TelegramBridge(token,parseLinks(process.env.TELEGRAM_LINKS),telegramReply);
+  void bridge.start().catch(err=>console.error("Telegram bridge stopped:",(err as Error).message));
+}
+
+let extrasStarted=false;
+function startExtras(guild:Guild){
+  if(extrasStarted||isTestRun)return;
+  extrasStarted=true;
+  startWrappedSchedule(guild);
+  startButler(guild);
+  startTelegram();
+}
+
 async function registerCommands(guild:import("discord.js").Guild){
   try{
     await guild.commands.set(commands.filter(x=>!bridge||!["mode","voice"].includes(x.name)).map(x=>x.toJSON()));
     console.log("Ready as "+guild.client.user.tag+"; commands registered in "+guild.name);
     void autoScanGuildStyle(guild);
+    startExtras(guild);
   }catch(err){console.error("Command registration failed:",(err as Error).message)}
 }
 client.once(Events.ClientReady,c=>{

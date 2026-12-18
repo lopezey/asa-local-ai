@@ -25,3 +25,6 @@ services:
     volumes:
       - ./discord-local-ai/data:/app/data
       - ./discord-local-ai/speech/models:/app/speech/models
+      # Optional server butler (read only). Remove if you don't want Asa to see Docker.
+      # - /var/run/docker.sock:/var/run/docker.sock:ro
+      # - /var/local/emhttp:/host/emhttp:ro

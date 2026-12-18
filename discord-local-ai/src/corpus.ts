@@ -317,6 +317,11 @@ export class Corpus {
     return model;
   }
 
+  /** Every saved message, of any age (opted-out people excluded), oldest first. For recaps and games, not style. */
+  allMessages(): CorpusEntry[] {
+    return this.docs.filter((d): d is Doc => !!d && !this.optedOut.has(d.authorId)).sort((a, b) => a.ts - b.ts);
+  }
+
   trainingMessages(now = Date.now()): CorpusEntry[] {
     const min = this.maxAgeDays > 0 ? now - this.maxAgeDays * 86_400_000 : -Infinity;
     return this.docs.filter((d): d is Doc => !!d && d.ts >= min && !this.optedOut.has(d.authorId))
