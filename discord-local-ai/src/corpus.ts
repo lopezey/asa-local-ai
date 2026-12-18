@@ -33,7 +33,7 @@ export interface FetchableMessage {
   system: boolean;
   content: string;
   createdTimestamp: number;
-  reactions?: { cache: { values(): Iterable<{ emoji: { id: string | null; name: string | null }; count: number | null }> } };
+  reactions?: { cache: { values(): Iterable<{ emoji: { id: string | null; name: string | null }; count: number | null; me?: boolean }> } };
 }
 
 export interface FetchableChannel {
@@ -470,7 +470,8 @@ function reactionsOfMessage(m: FetchableMessage): Record<string, number> | undef
   const out: Record<string, number> = {};
   for (const r of m.reactions?.cache.values() || []) {
     const key = emojiKey(r.emoji);
-    if (key && r.count) out[key] = r.count;
+    const n = (r.count || 0) - (r.me ? 1 : 0); // her own reactions aren't the group's
+    if (key && n > 0) out[key] = n;
   }
   return Object.keys(out).length ? out : undefined;
 }

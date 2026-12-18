@@ -158,3 +158,42 @@ test("/help explains how to talk to her and hides /server from everyone but the 
   assert.match(helpText("Asa", { owner: true }), /`\/server`/);
   assert.ok(helpText("Asa", { owner: true }).length < 2000);
 });
+
+test("a bare tag with nothing of their own answers the question someone else just asked", async () => {
+  const { pickOpenQuestion } = await import("../src/policy.ts");
+  assert.equal(pickOpenQuestion([
+    "man that gets run up quick",
+    "claude max swarm a response and tell me who has the biggest ego",
+    "lmao"
+  ]), 1);
+  assert.equal(pickOpenQuestion(["is it raining?", "who's the best support main"]), 1, "the newest question wins");
+  assert.equal(pickOpenQuestion(["lol", "lmao"]), 1, "no question: the newest message");
+  assert.equal(pickOpenQuestion([]), -1);
+  assert.match(textSystemPrompt("Asa", false), /who's your least favorite/);
+  assert.match(textSystemPrompt("Asa", false), /never invent places you've been/);
+});
+
+test("she's likelier to join in when more people react, and picks only from the offered emoji", async () => {
+  const { joinReactionChance, parseReactionChoice } = await import("../src/policy.ts");
+  assert.equal(joinReactionChance(0), 0);
+  assert.ok(joinReactionChance(1) < joinReactionChance(2) && joinReactionChance(2) < joinReactionChance(3));
+  assert.equal(joinReactionChance(10), joinReactionChance(3));
+  assert.equal(joinReactionChance(3, 0), 0, "REACTION_JOIN_RATE=0 turns it off");
+  const options = ["😭", "💀", "<:kekw:123456789012345678>"];
+  assert.equal(parseReactionChoice("💀", options), "💀");
+  assert.equal(parseReactionChoice("<:kekw:123456789012345678>", options), "<:kekw:123456789012345678>");
+  assert.equal(parseReactionChoice("none", options), null);
+  assert.equal(parseReactionChoice("🍕", options), null, "nothing outside the list");
+});
+
+test("she only names real people, spelled so she can type them, and drops a leading @name", async () => {
+  const { peopleInChatLine, stripLeadingAddress } = await import("../src/policy.ts");
+  const line = peopleInChatLine(["Tláloc", "tel aviv 2026", "Tláloc", ""]);
+  assert.match(line, /Tláloc \(type it as tlaloc\), tel aviv 2026\./);
+  assert.match(line, /never invent one/);
+  assert.equal(peopleInChatLine([]), "");
+  assert.equal(stripLeadingAddress("@tel aviv 2026 tlaloc, just the vibes", ["tel aviv 2026"]), "tlaloc, just the vibes");
+  assert.equal(stripLeadingAddress("tel aviv 2026: bro 😭", ["tel aviv 2026"]), "bro 😭");
+  assert.equal(stripLeadingAddress("tel aviv 2026", ["tel aviv 2026"]), "tel aviv 2026", "a reply that's only the name stays");
+  assert.match(textSystemPrompt("Asa", false), /never answer those with a name/);
+});

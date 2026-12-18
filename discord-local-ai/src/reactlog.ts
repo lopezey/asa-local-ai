@@ -30,7 +30,7 @@ export interface ReactableMessage {
   createdTimestamp: number;
   attachments?: { size: number };
   embeds?: { length: number };
-  reactions?: { cache: { values(): Iterable<{ emoji: { id: string | null; name: string | null }; count: number | null }> } };
+  reactions?: { cache: { values(): Iterable<{ emoji: { id: string | null; name: string | null }; count: number | null; me?: boolean }> } };
 }
 
 interface LogFile {
@@ -48,7 +48,9 @@ export function reactionsOf(m: ReactableMessage): Record<string, number> {
   const out: Record<string, number> = {};
   for (const r of m.reactions?.cache.values() || []) {
     const key = r.emoji.id || r.emoji.name;
-    if (key && r.count) out[key] = r.count;
+    // Her own reactions don't count: recaps are about what people reacted to.
+    const n = (r.count || 0) - (r.me ? 1 : 0);
+    if (key && n > 0) out[key] = n;
   }
   return out;
 }

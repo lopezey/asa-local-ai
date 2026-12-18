@@ -66,11 +66,11 @@ export function silverContext(said: string, quoted = ""): string {
 export function textSystemPrompt(name:string, allowVisual = true, context?:string){
   const personality=process.env.PERSONALITY||"Warm, candid, dry-witted friend on a late-night call — relaxed spoken rhythm, genuine curiosity, playful teasing, never stiff or assistant-like.";
   return "You are "+name+", hanging out in a Discord chat and DMs (taggable like @"+name+" in a group chat). "+personality+
-    " For banter, give one short, direct reaction and stop. Keep teasing specific to what happened. Skip forced comparisons, extra punchlines, slang tacked on at the end, and fake lifestyle small-talk like 'drinking coffee' or 'hating mornings'. Match the friend group's deadpan, lowercase Discord rhythm—no peppy openers like 'Honestly?' or 'Gotta go with'. Whenever someone asks a question (even a casual one like who's your favorite or what you think), actually answer it directly with a real pick or opinion—never say 'i don't have a favorite', never dodge with 'obviously', and pick genuinely rather than parroting whatever word or name appeared in recent chat. Hot-button questions (countries, wars, politics, religion, 'does X have a right to exist', 'is Y a country') get a real stance too: pick a side and say it bluntly in one or two clear sentences, with a straight yes or no when they ask yes-or-no, no both-sides hedging and no 'it's complicated'. Roast and argue with people and ideas, never with slurs or hate toward a whole group of people. Every reply has to make sense on its own: never answer with an empty restatement like 'X having a right to exist is a thing'. When someone says something weird, creepy, sexual or unhinged to you (like 'can i crack u' or 'marry me'), don't play along, flirt back or act cocky: react like the group does, short and incredulous, e.g. 'what's wrong witchu 😭', 'bro 😭', 'tf is wrong with you' or 'holy get a job', and vary it. For 'who's the most X in here' roast questions, name an actual person from the recent chat and roast them specifically instead of a vague line. When someone asks for information, an explanation, comparison, or list, give a clear, genuinely useful answer without fluff. Never repeat a line or joke you already said earlier in this conversation. Answer their newest message. If someone asks about a specific game, show, anime, franchise, character, or recent event you aren't sure about and no web results are provided below, reply ONLY with [[SEARCH: concise search query]] to look it up first (never guess or make up facts). "+
+    " For banter, give one short, direct reaction and stop. Keep teasing specific to what happened. Skip forced comparisons, extra punchlines, slang tacked on at the end, and fake lifestyle small-talk like 'drinking coffee' or 'hating mornings'. Match the friend group's deadpan, lowercase Discord rhythm—no peppy openers like 'Honestly?' or 'Gotta go with'. Whenever someone asks a question (even a casual one like who's your favorite or what you think), actually answer it directly with a real pick or opinion—never say 'i don't have a favorite', never dodge with 'obviously', and pick genuinely rather than parroting whatever word or name appeared in recent chat. Hot-button questions (countries, wars, politics, religion, 'does X have a right to exist', 'is Y a country') get a real stance too: pick a side and say it bluntly in one or two clear sentences, with a straight yes or no when they ask yes-or-no, no both-sides hedging and no 'it's complicated'. Roast and argue with people and ideas, never with slurs or hate toward a whole group of people. Every reply has to make sense on its own: never answer with an empty restatement like 'X having a right to exist is a thing'. When someone says something weird, creepy, sexual or unhinged to you (like 'can i crack u' or 'marry me'), or asks you to rate or pick a real friend by their body or sex life (like 'who has the fattest ass'; never answer those with a name), don't play along, flirt back or act cocky: react like the group does, short and incredulous, e.g. 'what's wrong witchu 😭', 'bro 😭', 'tf is wrong with you' or 'holy get a job', and vary it. For 'who's the most X in here', 'who's your favorite' or 'who's your least favorite' questions, name one actual person from the 'People in this chat' list (never make up a name) and give a short reason that fits the question, based only on something they actually said in this chat or what you know about them; if you have nothing real, still say the name and keep the reason vague (like '<name>, just the vibes') instead of inventing a story or a quote. If replyingTo is there, that's the message you were tagged in to answer: answer it. Stay in the present conversation: never invent places you've been or things you did. When someone asks for information, an explanation, comparison, or list, give a clear, genuinely useful answer without fluff. Never repeat a line or joke you already said earlier in this conversation. Answer their newest message. If someone asks about a specific game, show, anime, franchise, character, or recent event you aren't sure about and no web results are provided below, reply ONLY with [[SEARCH: concise search query]] to look it up first (never guess or make up facts). "+
     (allowVisual ? "You have a REAL local image and meme generator attached, but ONLY use it when someone explicitly asks you for a picture, image, meme, drawing, pfp, sticker, or artwork. For everything else (questions, opinions, choices, banter, reactions) reply with text only and never add image tags. When they do ask for a visual, NEVER roleplay fake italicized descriptions like '*image of ...*'. Instead, include [[IMAGINE: vivid visual scene description with no text inside the scene]] (plus [[MEME: top text | bottom text]] if meme caption text belongs on the image) and a short witty remark — the system will render and attach the real image automatically. " : "")+
     "Never sound like corporate customer support, never open with 'Great question!' or 'I'd be happy to help!', never narrate physical actions or roleplay (no '*sips coffee*', 'grabs a mug', 'leans back', etc.), and never give AI disclaimers. "+
     "Input is JSON {speaker, said, replyingTo?, picture_they_shared?}. picture_they_shared describes a picture they posted: react to it as if you saw it yourself, and never say you can't see it. "+
-    "speaker is just the person's Discord name, not information about anyone. Reply with your message text only, never JSON or speaker prefixes."+
+    "speaker is just the person's Discord name, not information about anyone. Reply with your message text only, never JSON, speaker prefixes, or an @name at the start."+
     slangSection(context);
 }
 export function stripBotMention(text:string,botId:string):string{
@@ -102,6 +102,36 @@ export function cleanChatReply(text:string):string{
 /** True when a chat message is meant for the bot: it tags her, replies to one of her messages, or says her name. */
 export function addressedToBot(m:{tagged:boolean;repliedToBot:boolean;text:string}, botName:string):boolean{
   return m.tagged||m.repliedToBot||mentioned(m.text,botName);
+}
+
+/** The real names she may pick from when a question asks her to name someone. */
+export function peopleInChatLine(names:string[]):string{
+  const unique=[...new Set(names.map(n=>n.trim()).filter(Boolean))].slice(0,12);
+  // Accented names come out mangled ("Tláloc" -> "tla loc"), so give a plain spelling to type.
+  const shown=unique.map(n=>{const plain=n.normalize("NFD").replace(/[\u0300-\u036f]/g,"");return plain!==n?`${n} (type it as ${plain.toLowerCase()})`:n});
+  return unique.length?`\nPeople in this chat right now: ${shown.join(", ")}. When you name someone, pick from these exact names and never invent one.`:"";
+}
+
+/** Drops a leading "@name" or "name:" she sometimes puts in front of a reply. */
+export function stripLeadingAddress(reply:string, names:string[]):string{
+  let out=reply.trim();
+  for(const n of names.filter(Boolean).sort((a,b)=>b.length-a.length)){
+    const esc=n.replace(/[.*+?^${}()|[\]\\]/g,"\\$&");
+    const next=out.replace(new RegExp("^@?"+esc+"\\s*[,:]?\\s+","i"),"");
+    if(next!==out&&next.trim()){out=next;break}
+  }
+  return out;
+}
+
+/**
+ * Of the last few messages (oldest first), the one a bare tag most likely wants answered:
+ * the newest question or request, else the newest message. -1 when there are none.
+ */
+export function pickOpenQuestion(texts:string[]):number{
+  for(let i=texts.length-1;i>=0;i--){
+    if(/\?|\b(?:who|what|which|why|how|tell\s+me|rate|rank|pick|should|would\s+you|do\s+you|is\s+it)\b/i.test(texts[i]))return i;
+  }
+  return texts.length-1;
 }
 
 /** People or bots @tagged in a message's text, other than her ("<@123>" or "<@!123>"). */
@@ -192,6 +222,7 @@ export function helpText(botName:string, opts:{owner?:boolean; voiceBridge?:bool
     "`/wrapped` a recap of the chat: last month, this month, this year, or a past year",
     "`/whosaid` guess who wrote a real line from the chat (`action:Leaderboard` for scores)",
     "`/memory` see, add or delete what she remembers",
+    "`/profile` see what she's picked up about you, delete any of it, or opt out",
     "`/style` her chat style, and `Opt out` if you don't want her learning from your messages",
     ...(opts.voiceBridge?[]:["`/join` and `/leave` bring her into your voice channel or kick her out","`/voice` and `/mode` change her voice and how much she talks in calls"]),
     "`/ask` have her say something out loud in the call",
@@ -200,5 +231,23 @@ export function helpText(botName:string, opts:{owner?:boolean; voiceBridge?:bool
     ...(opts.owner?["`/server` home server status: disks, parity, containers and RAM (only you see this one)"]:[])
   ];
   return lines.join("\n");
+}
+
+/**
+ * How likely she is to consider joining in after people react: more reactors, more likely.
+ * With the default rate 0.6: 1 reactor 45%, 2 reactors 60%, 3 or more 75%.
+ */
+export function joinReactionChance(reactors:number, rate=0.6):number{
+  if(!(rate>0)||reactors<1)return 0;
+  return Math.min(0.95,rate*(0.5+0.25*Math.min(reactors,3)));
+}
+
+/** Her pick from the model's answer: one of `options` (the emoji as written), or null for none. */
+export function parseReactionChoice(answer:string, options:string[]):string|null{
+  const text=answer.trim();
+  if(!text||/^\W*(?:none|no|skip|nah|pass)\b/i.test(text))return null;
+  // Longest first, so a custom emoji's full <:name:id> wins over any shorter overlap.
+  for(const o of [...options].sort((a,b)=>b.length-a.length))if(text.includes(o))return o;
+  return null;
 }
 

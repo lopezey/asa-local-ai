@@ -13,7 +13,7 @@ import { createHash } from "node:crypto";
 import { downsample, upsample, rms } from "./audio.ts";
 import { health, transcribe, synthesize, generate, chatReply, warmModel, describeImage, chatTimeoutMs, model as activeModel, setActiveModel, listInstalledModels, type Message } from "./local.ts";
 import { shouldReply, cleanSpeech, cleanChatReply, stripBotMention, silenceMs, settleMs,
-  addressedToBot, followsUpBot, otherTags, botMayReply, splitIntoBursts, typingDelayMs, formatRecentChat, shouldChimeIn, isSkip,
+  addressedToBot, followsUpBot, otherTags, pickOpenQuestion, peopleInChatLine, stripLeadingAddress, joinReactionChance, parseReactionChoice, botMayReply, splitIntoBursts, typingDelayMs, formatRecentChat, shouldChimeIn, isSkip,
   spokenText, systemPrompt, textSystemPrompt, silverContext, helpText, type Mode, type Utterance } from "./policy.ts";
 import { audioReady, watchConnection } from "./connection.ts";
 import { AmphionCall } from "./amphion/call.ts";
@@ -25,6 +25,7 @@ import { needsWebSearch, webSearch, formatSearchContext, fetchImageAsBase64,
   isImageAttachment, isAudioAttachment, wantsVoiceNoteReply, pcm24kToWav,
   decodeAudioUrlTo16kPcm } from "./media.ts";
 import { computeWrapped, formatWrapped, monthPeriod, yearPeriod, dueRecaps, loadWrappedState, saveWrappedState, type Period, type Award } from "./wrapped.ts";
+import { profiles, profileBuildPrompt, parseProfileAnswer, sanitizeNotes, profilesPromptSection, pickCallback, dueForRefresh } from "./profiles.ts";
 import { reactionLog, scanChannelReactions, type ReactableMessage } from "./reactlog.ts";
 import { pickRound, scoreRound, loadScores, saveScores, leaderboard } from "./whosaid.ts";
 import { butlerConfig, takeSnapshot, describeSnapshot, diffAlerts, newAlertMemory, asksAboutServer, type Snapshot } from "./butler.ts";
@@ -121,6 +122,11 @@ const commands=[
       .addChoices({name:"Play a round",value:"play"},{name:"Leaderboard",value:"leaderboard"})),
   new SlashCommandBuilder().setName("server").setDescription("Home server status: disks, parity, containers and RAM"),
   new SlashCommandBuilder().setName("help").setDescription("How to use Asa (only you see this)"),
+  new SlashCommandBuilder().setName("profile").setDescription("See or change what Asa has picked up about you (only you see this)")
+    .addStringOption(o=>o.setName("action").setDescription("What to do").setRequired(false)
+      .addChoices({name:"View — what she knows about me",value:"view"},{name:"Forget — delete one note by number",value:"forget"},
+        {name:"Clear — delete all my notes",value:"clear"},{name:"Opt out — stop keeping notes about me",value:"optout"},{name:"Opt in — let her get to know me again",value:"optin"}))
+    .addIntegerOption(o=>o.setName("number").setDescription("Note number, for Forget").setRequired(false).setMinValue(1).setMaxValue(20)),
 ];
 let current:Call|AmphionCall|undefined, joining=false, historyScanning=false;
 let lastEnd="No calls since startup.";
@@ -337,6 +343,7 @@ class Call {
 async function handle(i:ChatInputCommandInteraction){
   if(i.guildId!==guildId||!i.inGuild())return;
   if(i.commandName==="help")return i.reply({content:helpText(name,{owner:butlerAllowed(i.user.id),voiceBridge:!!bridge}),flags:MessageFlags.Ephemeral});
+  if(i.commandName==="profile")return profileCommand(i);
   if(i.commandName==="wrapped")return wrappedCommand(i);
   if(i.commandName==="whosaid")return whoSaidCommand(i);
   if(i.commandName==="server")return serverCommand(i);
@@ -410,9 +417,10 @@ async function handle(i:ChatInputCommandInteraction){
     if(action==="optout"){
       const n=corpus.optOut(i.user.id);
       reactionLog.forgetAuthor(i.user.id);
+      profiles.optOut(i.user.id);
       return reply(`Done. I won't save your messages anymore, and I deleted ${n} I already had.`);
     }
-    if(action==="optin"){corpus.optIn(i.user.id);return reply("Got it, I'll learn from your messages again.");}
+    if(action==="optin"){corpus.optIn(i.user.id);profiles.optIn(i.user.id);return reply("Got it, I'll learn from your messages again.");}
     if(action==="history"||action==="history-all"){
       if(!messageContentEnabled)return reply("Turn on **Message Content Intent** in the Discord Developer Portal and set `MESSAGE_CONTENT_INTENT=true` in `.env` first.");
       if(!i.memberPermissions?.has("ManageMessages"))return reply("Only people with Manage Messages can run a full history scan.");
@@ -626,18 +634,21 @@ async function handleChatMessage(msg:DiscordMessage,chimeIn=false,waited=false){
     raw=raw.replace(new RegExp("<@!?"+id+">","g"),"@"+label);
   }
   let said=stripBotMention(raw,botId);
-  // A bare "@Asa" means "answer what we're talking about": use what they said since her last message.
+  // A bare "@Asa" means "answer what we're talking about": what they said since her last message,
+  // or the question someone else just asked (they're tagging her in to answer it).
+  let bareReplying:{speaker:string;said:string}|undefined;
   if(msg.inGuild()&&!chimeIn&&!said.trim()&&!msg.attachments.size&&!msg.reference){
     const asked=await bareTagQuestion(msg,botId);
     if(asked===null)return; // she is already answering it
-    said=asked;
+    said=asked.said;
+    bareReplying=asked.replyingTo;
   }
 
   const audioAtt=[...msg.attachments.values()].find(a=>isAudioAttachment(a.contentType,a.name));
   const ownImageAtt=[...msg.attachments.values()].find(a=>isImageAttachment(a.contentType,a.name));
 
   let ref:DiscordMessage|null=null;
-  let replyingTo:{speaker:string;said:string}|undefined;
+  let replyingTo:{speaker:string;said:string}|undefined=bareReplying;
   if(msg.reference?.messageId){
     ref=await msg.fetchReference().catch(()=>null);
     if(ref){
@@ -736,8 +747,12 @@ async function handleChatMessage(msg:DiscordMessage,chimeIn=false,waited=false){
       // What people have been saying in the channel lately, so she follows the conversation
       // instead of only seeing the messages addressed to her.
       let recentChat="";
+      let recentAuthors:string[]=[];
+      const chatNames:string[]=[speaker.replace(/ \(another AI bot\)$/,"")];
       if(!catchupContext){
         const recent=await channel.messages.fetch({limit:12,before:msg.id}).catch(()=>null);
+        recentAuthors=[...recent?.values()||[]].filter(m=>!m.author.bot).map(m=>m.author.id);
+        for(const m of recent?.values()||[])if(!m.author.bot)chatNames.push((m.member?.displayName||m.author.globalName||m.author.username).slice(0,64));
         // Her own lines are left out: they're already in the thread, and showing them twice invites repeats.
         if(recent)recentChat=formatRecentChat([...recent.values()].filter(m=>!m.system&&m.author.id!==botId).map(m=>({
           author:(m.member?.displayName||m.author.globalName||m.author.username).slice(0,64),
@@ -771,8 +786,13 @@ async function handleChatMessage(msg:DiscordMessage,chimeIn=false,waited=false){
       if(group)refreshPreferences();
       const style=(group?(group.prompt()||store.stylePromptSection("text",false)):"")+store.emojiPromptHint();
       const allowVisual=!chimeIn&&!fromBot&&asksForVisual(said);
+      // In the server: the people in this conversation. In DMs: only the person she's talking to.
+      const profileIds=msg.inGuild()?[...(fromBot?[]:[msg.author.id]),...msg.mentions.users.keys(),...recentAuthors]:[msg.author.id];
+      const known=isTestRun?"":await knownPeopleSection(profileIds,fromBot?undefined:msg.author.id);
+      for(const u of msg.mentions.users.values())if(u.id!==botId)chatNames.push(msg.guild?.members.cache.get(u.id)?.displayName||u.globalName||u.username);
+      if(replyingTo)chatNames.push(replyingTo.speaker);
       const sys=textSystemPrompt(name,allowVisual,said+" "+(replyingTo?.said||""))+
-        (isTestRun?"":store.memoryPromptSection(name))+examples.section+
+        (isTestRun?"":store.memoryPromptSection(name))+known+(msg.inGuild()?peopleInChatLine(chatNames):"")+examples.section+
         formatSearchContext(searchResults)+serverInfo+catchupContext+recentChat+style+(group?preferences.prompt():"")+silverContext(said,replyingTo?.said);
 
       // Words she keeps reusing across recent replies ("chopped" every time): tell her to give them a rest.
@@ -834,6 +854,7 @@ async function handleChatMessage(msg:DiscordMessage,chimeIn=false,waited=false){
         else if(allLinesCopied(out,shownLines))out="";
       }
       out=stripCopiedLines(out,shownLines);
+      out=stripLeadingAddress(out,chatNames);
       if(!out||(chimeIn&&isSkip(out))){
         if(!chimeIn)console.warn("Dropped an empty or copied reply to:",said.slice(0,120));
         return;
@@ -905,7 +926,7 @@ async function followsUpHerLastMessage(msg:DiscordMessage,botId:string):Promise<
  * or a note to weigh in on the conversation. null when those lines already reach her on their own
  * (they tagged or replied to her, or followed up on her answer), so she doesn't answer twice.
  */
-async function bareTagQuestion(msg:DiscordMessage,botId:string):Promise<string|null>{
+async function bareTagQuestion(msg:DiscordMessage,botId:string):Promise<{said:string;replyingTo?:{speaker:string;said:string}}|null>{
   const recent=await msg.channel.messages.fetch({limit:12,before:msg.id}).catch(()=>null);
   const since:DiscordMessage[]=[];let hers:DiscordMessage|undefined;
   for(const m of recent?.values()||[]){ // newest first
@@ -918,8 +939,16 @@ async function bareTagQuestion(msg:DiscordMessage,botId:string):Promise<string|n
     (m===since[0]&&!!hers&&followsUpBot({text:m.content,prevIsBot:true,msSincePrev:m.createdTimestamp-hers.createdTimestamp}));
   const open=theirs.filter(m=>!reachesHer(m));
   if(theirs.length&&!open.length)return null;
-  if(open.length)return open.map(m=>stripBotMention(m.content,botId)).join("\n").slice(0,700);
-  return "(just tagged you with no message: give your take on what everyone's talking about right now, or answer the question that's still open)";
+  if(open.length)return {said:open.map(m=>stripBotMention(m.content,botId)).join("\n").slice(0,700)};
+  // Nothing of their own: they're tagging her in on what someone else just said or asked.
+  const others=since.filter(m=>m.author.id!==msg.author.id&&!m.author.bot&&m.content.trim());
+  const target=pickOpenQuestion(others.map(m=>m.content))??-1;
+  const m=target>=0?others[target]:undefined;
+  if(m){
+    const speaker=(m.member?.displayName||m.author.globalName||m.author.username).slice(0,64);
+    return {said:`(tagged you so you'd answer ${speaker})`,replyingTo:{speaker,said:stripBotMention(m.content,botId).slice(0,400)}};
+  }
+  return {said:"(just tagged you with no message: say something about what everyone's talking about right now)"};
 }
 const NO_MORE_SEARCH="\nYou already looked this up: the web results above are all you get. Answer now in plain text and never write [[SEARCH: ...]] again.";
 // The free image service only allows one picture every 45 seconds; say so like a person would.
@@ -935,6 +964,7 @@ client.on(Events.MessageReactionAdd,(reaction,user)=>{
   const key=emojiKey(reaction.emoji);
   if(key&&user.id!==client.user?.id&&!user.bot)corpus.bumpReaction(reaction.message.id,key,1);
   void logReactions(reaction.message);
+  if(user.id!==client.user?.id&&!user.bot)void maybeJoinReaction(reaction.message).catch(err=>console.error("Reaction join failed:",(err as Error).message));
 });
 client.on(Events.MessageReactionRemove,(reaction,user)=>{
   const key=emojiKey(reaction.emoji);
@@ -957,8 +987,55 @@ async function maybeReact(msg:DiscordMessage){
   const emoji=corpus.suggestReaction(stripBotMention(msg.content,client.user.id));
   if(!emoji||Math.random()>=rate)return;
   reactCooldown.set(msg.channelId,Date.now());
+  reactionDecided.add(msg.id);
   await delay(1500+Math.random()*4000);
   await msg.react(emoji).catch(()=>{});
+}
+
+// When people react to something, she might join in like a friend would: the same emoji, a
+// different one that fits better, or nothing if it doesn't land for her. Never on her own
+// messages, once per message, and not more than every 45 seconds per channel.
+const reactionDecided=new Set<string>();
+const joinCooldown=new Map<string,number>();
+async function maybeJoinReaction(message:DiscordMessage|import("discord.js").PartialMessage){
+  const rate=Number(process.env.REACTION_JOIN_RATE??"0.6");
+  if(isTestRun||!(rate>0)||!client.user||message.guildId!==guildId||reactionDecided.has(message.id))return;
+  const msg=message.partial?await message.fetch().catch(()=>null):message;
+  if(!msg||msg.author.id===client.user.id||msg.author.bot||msg.system)return;
+  if(Date.now()-msg.createdTimestamp>30*60_000)return;
+  const present=[...msg.reactions.cache.values()];
+  if(present.some(r=>r.me))return; // she already reacted
+  const reactors=present.reduce((n,r)=>n+(r.count||0),0);
+  if(Math.random()>=joinReactionChance(reactors,rate))return; // maybe next time someone reacts
+  if(Date.now()-(joinCooldown.get(msg.channelId)||0)<45_000)return;
+  joinCooldown.set(msg.channelId,Date.now());
+  reactionDecided.add(msg.id);
+  if(reactionDecided.size>2000)reactionDecided.delete(reactionDecided.values().next().value!);
+  await delay(2500+Math.random()*7500); // read it like a person, not instantly
+  const emoji=await chooseReaction(msg);
+  if(emoji)await msg.react(emoji).catch(()=>{});
+}
+/** Ask the model which emoji she'd add, from the ones already there and the group's favorites. */
+async function chooseReaction(msg:DiscordMessage):Promise<string|null>{
+  const guild=msg.guild!;
+  const current=[...msg.reactions.cache.values()].filter(r=>r.count).map(r=>({emoji:r.emoji.toString(),count:r.count||0}));
+  if(!current.length)return null;
+  // The group's most-used reactions are her other choices (custom ones only if this server has them).
+  const favorites=new Map<string,number>();
+  for(const m of reactionLog.all())for(const [k,n] of Object.entries(m.reactions))favorites.set(k,(favorites.get(k)||0)+n);
+  const palette=[...favorites.entries()].sort((a,b)=>b[1]-a[1]).map(([k])=>/^\d+$/.test(k)?guild.emojis.cache.get(k)?.toString():k)
+    .filter((e):e is string=>!!e).slice(0,10);
+  const options=[...new Set([...current.map(c=>c.emoji),...palette,"😭","💀","😂","🔥","👍"])].slice(0,14);
+  const text=stripBotMention(msg.content||"",client.user!.id).slice(0,300);
+  // A picture with no words: nothing to read, so mostly go with the crowd.
+  if(!text)return Math.random()<0.7?current.sort((a,b)=>b.count-a.count)[0].emoji:null;
+  const author=(msg.member?.displayName||msg.author.username).slice(0,48);
+  const sys=`You are ${name}, a friend in a Discord group chat. People reacted to a message. Decide your own reaction like a real friend would: `+
+    "if it's funny or you agree or like it, add the same emoji they used or a different one that fits it better; if it doesn't land for you, react with nothing. "+
+    `Reply with exactly one emoji from this list, or the word none: ${options.join(" ")}`;
+  const answer=await chatReply([{role:"system",content:sys},{role:"user",content:JSON.stringify({author,message:text,reactions:current.map(c=>`${c.emoji} x${c.count}`).join(", ")})}],
+    AbortSignal.timeout(60_000)).catch(()=>"");
+  return parseReactionChoice(answer,options);
 }
 client.on(Events.InteractionCreate,async i=>{
   if(i.isButton()&&i.customId.startsWith("ws:")){void whoSaidGuess(i).catch(err=>console.error("Who said it guess failed:",(err as Error).message));return}
@@ -1244,7 +1321,7 @@ async function telegramReply(m:TelegramIncoming):Promise<TelegramReply>{
     const examples=learnStyle?corpus.examplesFor(said):{section:"",lines:[] as string[]};
     const group=learnStyle?corpus.styleModel():undefined;
     const style=(group?(group.prompt()||store.stylePromptSection("text",false)):"")+store.emojiPromptHint();
-    let sys=textSystemPrompt(name,false,said)+store.memoryPromptSection(name)+examples.section+formatSearchContext(searchResults)+serverInfo+style+TELEGRAM_NOTE;
+    let sys=textSystemPrompt(name,false,said)+store.memoryPromptSection(name)+await knownPeopleSection([m.discordUserId],m.discordUserId)+examples.section+formatSearchContext(searchResults)+serverInfo+style+TELEGRAM_NOTE;
     let raw=await chatReply([{role:"system",content:sys},...thread,liveTurn],AbortSignal.timeout(chatTimeoutMs));
     const searchReq=raw.match(/^\s*\[\[\s*SEARCH\s*:\s*([^\]]+?)\s*\]\]\s*$/i);
     if(searchReq&&process.env.WEB_SEARCH!=="false"){
@@ -1284,11 +1361,85 @@ async function scanReactionHistory(guild:Guild){
   if(total)console.log(`Reaction scan: read ${total} messages; ${reactionLog.size} have reactions.`);
 }
 
+// ---- Profiles ----
+
+/** The notes block for these people (up to 6), and now and then something to ask the speaker about. */
+async function knownPeopleSection(ids:string[],speakerId?:string):Promise<string>{
+  const guild=client.guilds.cache.get(guildId!);
+  if(!guild)return "";
+  const unique=[...new Set(ids)].filter(id=>id!==client.user?.id&&profiles.get(id)).slice(0,6);
+  if(!unique.length)return "";
+  const names=await namesFor(guild,unique);
+  const people=unique.map(id=>({name:names.get(id)||"someone",profile:profiles.get(id)!}));
+  const speaker=speakerId?profiles.get(speakerId):undefined;
+  const note=speaker?pickCallback(speaker,Date.now()):null;
+  if(note&&speakerId)profiles.markAsked(speakerId,note.text);
+  return profilesPromptSection(people,note&&speakerId?{callback:{name:names.get(speakerId)||"them",note}}:{});
+}
+/**
+ * Rebuilds the profiles of up to 2 people with enough new messages, from public channels only,
+ * waiting its turn behind chat replies so nobody waits on it.
+ */
+async function refreshProfiles(guild:Guild){
+  const botUser=client.user!.id;
+  const msgs=corpus.allMessages().filter(e=>e.authorId!==botUser&&!profiles.isOptedOut(e.authorId)&&publicChannel(guild,e.channelId));
+  const counts=new Map<string,{newMessages:number;total:number}>();
+  for(const e of msgs){
+    const c=counts.get(e.authorId)||{newMessages:0,total:0};
+    c.total++;
+    if(e.ts>(profiles.get(e.authorId)?.readUpTo||0))c.newMessages++;
+    counts.set(e.authorId,c);
+  }
+  const due=dueForRefresh(counts,id=>profiles.get(id));
+  if(!due.length)return;
+  const names=await namesFor(guild,due);
+  for(const id of due){
+    if(!names.get(id))continue; // left the server
+    const theirs=msgs.filter(e=>e.authorId===id).slice(-40);
+    const current=profiles.get(id)?.notes||[];
+    const run=chatChain.then(()=>chatReply([
+      {role:"system",content:profileBuildPrompt(name)},
+      {role:"user",content:JSON.stringify({name:names.get(id),current_notes:current.map(n=>({text:n.text,kind:n.kind})),recent_messages:theirs.map(e=>e.text)})}
+    ],AbortSignal.timeout(chatTimeoutMs)));
+    chatChain=run.then(()=>{},()=>{});
+    const answer=await run.catch(err=>{console.warn("Profile update failed:",(err as Error).message);return null});
+    if(answer===null)continue;
+    const notes=sanitizeNotes(parseProfileAnswer(answer),Date.now(),current);
+    if(notes.length||!current.length)profiles.set(id,notes,theirs[theirs.length-1]?.ts||Date.now());
+  }
+}
+function startProfileBuilder(guild:Guild){
+  if(process.env.PROFILES==="false")return;
+  const every=(Number(process.env.PROFILE_INTERVAL_MIN)||30)*60_000;
+  const tick=()=>void refreshProfiles(guild).catch(err=>console.error("Profile refresh failed:",(err as Error).message));
+  setInterval(tick,every);
+  setTimeout(tick,5*60_000); // let startup scans settle first
+}
+async function profileCommand(i:ChatInputCommandInteraction){
+  const action=i.options.getString("action",false)||"view";
+  const say=(content:string)=>i.reply({content,flags:MessageFlags.Ephemeral});
+  if(action==="optout"){profiles.optOut(i.user.id);return say("Done. I deleted my notes about you and won't keep new ones. `/profile action:Opt in` to undo.")}
+  if(action==="optin"){profiles.optIn(i.user.id);return say("Got it, I'll get to know you again from what you say in the server.")}
+  if(profiles.isOptedOut(i.user.id))return say("You opted out, so I don't keep notes about you. `/profile action:Opt in` to change that.");
+  if(action==="clear"){profiles.clear(i.user.id);return say("Cleared. I'll start fresh from what you say from now on.")}
+  if(action==="forget"){
+    const n=i.options.getInteger("number",false);
+    if(!n)return say("Pick which one, like `/profile action:Forget number:2` (numbers are in `/profile`).");
+    const gone=profiles.forgetNote(i.user.id,n);
+    return say(gone?`Forgot: ${gone}`:"There's no note with that number.");
+  }
+  const p=profiles.get(i.user.id);
+  if(!p?.notes.length)return say("I don't have notes about you yet. I build them slowly from what you say in public channels (never DMs).");
+  return say(["**What I've picked up about you**",...p.notes.map((n,k)=>`${k+1}. ${n.text}`),"",
+    "From public channels only, never DMs. `/profile action:Forget number:N` deletes one, `Clear` deletes all, `Opt out` stops it."].join("\n"));
+}
+
 let extrasStarted=false;
 function startExtras(guild:Guild){
   if(extrasStarted||isTestRun)return;
   extrasStarted=true;
   startWrappedSchedule(guild);
+  startProfileBuilder(guild);
   void scanReactionHistory(guild);
   startButler(guild);
   startTelegram();
