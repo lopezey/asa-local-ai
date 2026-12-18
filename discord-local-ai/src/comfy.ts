@@ -207,6 +207,7 @@ export async function planVisualRequest(rawRequest: string, isMeme: boolean, sig
       '1. "scene": A vivid, concrete visual description of what appears in the picture (20-45 words). NEVER ask Stable Diffusion to render words/letters inside "scene". If they asked for a meme about someone/something (e.g. "frank is fat"), invent a hilarious, exaggerated visual scene that fits the joke.\n' +
       '2. "meme_top" and "meme_bottom": Classic meme overlay text ONLY if the user asked for a meme or asked for the image to say specific words (put single-line captions in "meme_bottom"). Leave BOTH empty "" for normal non-meme art/photos.\n' +
       '3. "comment": A short 2-8 word casual lowercase Discord comment reacting to it (no emojis spam, no *image of* descriptions).\n' +
+      '5. Keep it safe for work: everyone fully clothed, no nudity, no sexual or suggestive poses, no focus on bodies.\n' +
       '4. If the request points back at the conversation ("that", "it", "him", "her", "this"), build the scene from what the conversation says.\n' +
       'Reply ONLY with strict JSON: {"scene":"...","meme_top":"","meme_bottom":"","comment":"..."}';
     const r = await fetch(ollama + "/api/chat", {
@@ -390,7 +391,7 @@ export function buildComfyWorkflow(opts: {
 }): Record<string, unknown> {
   const seed = opts.seed ?? Math.floor(Math.random() * 2_000_000_000);
   const positive = `${opts.prompt}, detailed, sharp focus, high quality, natural lighting`;
-  const negative = "blurry, low quality, distorted, deformed, extra limbs, bad anatomy, watermark, signature, ugly, text, letters, words, writing, captions, signs, speech bubble, typography, logo";
+  const negative = "nsfw, nude, naked, nudity, nipples, genitals, sexual, suggestive, cleavage, lingerie, underwear, swimsuit, blurry, low quality, distorted, deformed, extra limbs, bad anatomy, watermark, signature, ugly, text, letters, words, writing, captions, signs, speech bubble, typography, logo";
 
   const graph: Record<string, unknown> = {
     "1": {
@@ -498,6 +499,18 @@ export function resolveImageBackend(): ImageBackend {
   return "auto";
 }
 
+// Asa never makes sexual or nude pictures, of anyone or any character: no nudity, no lingerie or
+// swimwear shots, no "oiled up". Checked on the request and again on the planned scene.
+const SEXUAL_IMAGE =
+  /\b(?:nude|nudes|nudity|naked|nsfw|topless|bottomless|undress(?:ed|ing)?|lingerie|underwear|panties|thong|bikini|swimsuit|bra|sexy|sexual|sex|seductive|sultry|lewd|hentai|ecchi|porn\w*|r34|rule\s*34|erotic\w*|sensual|horny|boobs?|tits|titties|breasts?|cleavage|nipples?|ass|butt|booty|thicc|oiled|oily|oil(?:ed)?\s+up|glistening|stripp?(?:er|ing)|twerk\w*|onlyfans|fetish|bdsm|kinky|spread\s+legs|in\s+bed\s+(?:with|together))\b/i;
+
+export function sexualImageRequest(text: string): boolean {
+  return SEXUAL_IMAGE.test(text);
+}
+
+/** Thrown when a picture would be sexual. Callers decline in her own words. */
+export class ImageRefusedError extends Error {}
+
 /** Thrown when the image service is on cooldown, so callers can say so in a human way. */
 export class ImageCooldownError extends Error {}
 
@@ -519,7 +532,7 @@ async function pollinationsRequest(opts: ComfyImageOpts): Promise<Buffer> {
     const url =
       "https://image.pollinations.ai/prompt/" +
       encodeURIComponent(opts.prompt) +
-      `?width=1024&height=1024&nologo=true&seed=${seed}`;
+      `?width=1024&height=1024&nologo=true&safe=true&seed=${seed}`;
     const sig = opts.signal ? AbortSignal.any([opts.signal, AbortSignal.timeout(60000)]) : AbortSignal.timeout(60000);
     const r = await fetch(url, { signal: sig, headers: key ? { Authorization: `Bearer ${key}` } : {} });
     if (r.status === 402 || r.status === 429) {
@@ -557,6 +570,7 @@ async function generateSdTurboImage(opts: ComfyImageOpts): Promise<Buffer> {
 }
 
 export async function generateComfyImage(opts: ComfyImageOpts): Promise<Buffer> {
+  if (sexualImageRequest(opts.prompt)) throw new ImageRefusedError("Refused a sexual image prompt.");
   const backend = resolveImageBackend();
   if (backend === "off") {
     throw Error("Image generation is disabled (IMAGE_BACKEND=off).");

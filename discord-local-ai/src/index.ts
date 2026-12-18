@@ -23,7 +23,7 @@ import { corpus, backfillChannel, stripCopiedLines, allLinesCopied, overusedWord
 import { needsWebSearch, webSearch, formatSearchContext, fetchImageAsBase64,
   isImageAttachment, isAudioAttachment, wantsVoiceNoteReply, pcm24kToWav,
   decodeAudioUrlTo16kPcm } from "./media.ts";
-import { parseImagineIntent, generateComfyImage, planVisualRequest, extractEmbeddedImagine, asksForVisual, conversationContext, ImageCooldownError } from "./comfy.ts";
+import { parseImagineIntent, generateComfyImage, planVisualRequest, extractEmbeddedImagine, asksForVisual, conversationContext, ImageCooldownError, ImageRefusedError, sexualImageRequest } from "./comfy.ts";
 
 const token=process.env.DISCORD_TOKEN, guildId=process.env.DISCORD_GUILD_ID;
 if(!token||!guildId){
@@ -343,6 +343,7 @@ async function handle(i:ChatInputCommandInteraction){
   }
   if(i.commandName==="imagine"){
     const prompt=i.options.getString("prompt",true);
+    if(sexualImageRequest(prompt))return reply(REFUSE_LINE);
     const att=i.options.getAttachment("image",false);
     if(att&&!isImageAttachment(att.contentType,att.name))return reply("Attach a PNG, JPG, WEBP, or GIF image to restyle.");
     await i.deferReply();
@@ -644,6 +645,12 @@ async function handleChatMessage(msg:DiscordMessage,chimeIn=false){
         store.checkExplicitRemember(speaker,said);
       }
 
+      // 0. She doesn't make sexual pictures; say no before planning anything.
+      if(!chimeIn&&asksForVisual(said)&&sexualImageRequest(said)){
+        await channel.send({content:REFUSE_LINE,allowedMentions:{parse:[]}});
+        botSpoke.set(channel.id,Date.now());
+        return;
+      }
       // 1. Check for /imagine or conversational image restyling via local ComfyUI
       const imagine=chimeIn?null:parseImagineIntent(said,!!imageAttUrl);
       if(imagine){
@@ -833,7 +840,7 @@ async function handleChatMessage(msg:DiscordMessage,chimeIn=false){
       if(!isTestRun)void maybeExtractMemoryFact(speaker,said);
     }catch(err){
       console.error("Chat reply failed:",(err as Error).message);
-      const content=err instanceof ImageCooldownError?COOLDOWN_LINE:"Couldn't finish that right now — "+(err as Error).message.slice(0,180);
+      const content=err instanceof ImageRefusedError?REFUSE_LINE:err instanceof ImageCooldownError?COOLDOWN_LINE:"Couldn't finish that right now — "+(err as Error).message.slice(0,180);
       if(!chimeIn)await channel.send({content,allowedMentions:{parse:[]}})
         .catch(()=>{});
     }
@@ -872,6 +879,7 @@ async function bareTagQuestion(msg:DiscordMessage,botId:string):Promise<string|n
 const NO_MORE_SEARCH="\nYou already looked this up: the web results above are all you get. Answer now in plain text and never write [[SEARCH: ...]] again.";
 // The free image service only allows one picture every 45 seconds; say so like a person would.
 const COOLDOWN_LINE="image gen's on cooldown rn, try again in a minute";
+const REFUSE_LINE="nah i'm not drawing that 😭";
 client.on(Events.MessageCreate,msg=>{void handleChatMessage(msg)});
 // Keep the saved chat history in step with Discord: deleted messages are forgotten, edits re-saved.
 client.on(Events.MessageDelete,msg=>{corpus.remove(msg.id)});
@@ -903,7 +911,7 @@ client.on(Events.InteractionCreate,async i=>{
   if(!i.isChatInputCommand())return;
   try{await handle(i)}catch(err){
     console.error("Command error:",(err as Error).message);
-    const content=err instanceof ImageCooldownError?COOLDOWN_LINE:(err as Error).message;
+    const content=err instanceof ImageRefusedError?REFUSE_LINE:err instanceof ImageCooldownError?COOLDOWN_LINE:(err as Error).message;
     if(i.deferred||i.replied)await i.followUp({content,flags:MessageFlags.Ephemeral}).catch(()=>{});
     else await i.reply({content,flags:MessageFlags.Ephemeral}).catch(()=>{});
   }

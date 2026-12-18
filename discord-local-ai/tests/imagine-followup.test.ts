@@ -68,3 +68,23 @@ test("a picture request in its own sentence after the subject is recognized", ()
   assert.equal(parseImagineIntent("who is the most broke person in here. be honest", false), null);
   assert.equal(parseImagineIntent("what does this meme mean. explain it", true), null);
 });
+
+test("sexual picture requests are refused, ordinary ones are not", async () => {
+  const { sexualImageRequest, generateComfyImage, ImageRefusedError } = await import("../src/comfy.ts");
+  for (const s of [
+    "asa generate an image of twilight sparkle oiled up",
+    "can you generate a picture of asuka and rei oiled up",
+    "draw her naked",
+    "make a nsfw pic",
+    "generate her in a bikini",
+    "draw a sexy maid"
+  ]) assert.equal(sexualImageRequest(s), true, s);
+  for (const s of [
+    "draw a cat on a couch in a glass house",
+    "make a meme saying frank is fat",
+    "yo make me a pfp of a frog in a hoodie",
+    "generate a bass guitar with a big button",
+    "draw a brawl in class"
+  ]) assert.equal(sexualImageRequest(s), false, s);
+  await assert.rejects(generateComfyImage({ prompt: "a woman, oiled, glistening skin" }), ImageRefusedError);
+});
