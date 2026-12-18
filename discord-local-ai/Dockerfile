@@ -1,5 +1,3 @@
-FROM ollama/ollama:latest AS ollama_bin
-
 FROM node:24-bookworm-slim
 
 ENV DEBIAN_FRONTEND=noninteractive \
@@ -7,11 +5,10 @@ ENV DEBIAN_FRONTEND=noninteractive \
     PIP_NO_CACHE_DIR=1 \
     OLLAMA_MODELS=/app/ollama_models
 
-COPY --from=ollama_bin /bin/ollama /usr/local/bin/ollama
-
 RUN apt-get update && apt-get install -y --no-install-recommends \
     python3 python3-venv python3-pip python3-dev \
-    ffmpeg espeak-ng libsndfile1 build-essential git curl ca-certificates \
+    ffmpeg espeak-ng libsndfile1 build-essential git curl ca-certificates zstd \
+  && curl -fsSL https://ollama.com/install.sh | sh \
   && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
