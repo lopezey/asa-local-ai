@@ -22,7 +22,7 @@ RUN npm ci
 COPY speech/requirements.txt ./speech/
 RUN python3 -m venv .venv \
   && .venv/bin/pip install --upgrade pip \
-  && .venv/bin/pip install -r speech/requirements.txt
+  && .venv/bin/pip install -r speech/requirements.txt pillow
 
 COPY . .
 

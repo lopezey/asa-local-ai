@@ -164,6 +164,30 @@ def main():
                         raise ValueError("Unexpected Kokoro sample rate")
                     pcm = np.rint(np.clip(audio, -1, 0.999969) * 32768).astype("<i2").tobytes()
                     return self.reply(200, pcm, "application/octet-stream")
+                if self.path == "/imagine":
+                    obj = json.loads(data)
+                    prompt = str(obj.get("prompt", "")).strip()[:420]
+                    if not prompt:
+                        return self.reply(400, {"error": "empty prompt"})
+                    try:
+                        import io
+                        import torch
+                        from diffusers import AutoPipelineForText2Image
+                    except Exception:
+                        return self.reply(501, {"error": "SD-Turbo requires diffusers + torch installed in .venv (pip install diffusers transformers accelerate torch)."})
+                    if not hasattr(Handler, "_sd_turbo"):
+                        print("Loading SD-Turbo (first run downloads model)...", flush=True)
+                        device = "cuda" if torch.cuda.is_available() else "cpu"
+                        dtype = torch.float16 if device == "cuda" else torch.float32
+                        pipe = AutoPipelineForText2Image.from_pretrained("stabilityai/sd-turbo", torch_dtype=dtype)
+                        pipe.to(device)
+                        Handler._sd_turbo = (pipe, device)
+                    pipe, device = Handler._sd_turbo
+                    with tts_lock:
+                        image = pipe(prompt=prompt, num_inference_steps=4, guidance_scale=0.0, width=512, height=512).images[0]
+                    buf = io.BytesIO()
+                    image.save(buf, format="PNG")
+                    return self.reply(200, buf.getvalue(), "image/png")
                 self.reply(404, {"error":"not found"})
             except Exception as exc:
                 print(f"Local speech error: {type(exc).__name__}", flush=True)

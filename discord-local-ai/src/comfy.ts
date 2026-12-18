@@ -267,7 +267,10 @@ function findComfyPortableDir(): string | null {
 export function applyMemeCaption(pngBytes: Buffer, top: string, bottom: string): Buffer {
   if (!top.trim() && !bottom.trim()) return pngBytes;
   const dir = findComfyPortableDir();
-  const py = dir ? resolve(dir, "python_embeded", "python.exe") : "python";
+  const venvPy = resolve(rootDir, ".venv", process.platform === "win32" ? "Scripts" : "bin", process.platform === "win32" ? "python.exe" : "python");
+  const py = dir
+    ? resolve(dir, "python_embeded", "python.exe")
+    : existsSync(venvPy) ? venvPy : (process.platform === "win32" ? "python" : "python3");
   if (!existsSync(memeScript)) return pngBytes;
   const res = spawnSync(py, [memeScript, top.trim(), bottom.trim()], {
     input: pngBytes,
@@ -470,7 +473,61 @@ type ComfyImageOpts = {
   signal?: AbortSignal;
 };
 
+export type ImageBackend = "auto" | "comfyui" | "pollinations" | "sd-turbo" | "off";
+
+export function resolveImageBackend(): ImageBackend {
+  const raw = (process.env.IMAGE_BACKEND || "auto").trim().toLowerCase();
+  if (raw === "comfyui" || raw === "pollinations" || raw === "sd-turbo" || raw === "off") return raw;
+  if (process.env.COMFYUI_ENABLED === "false") return "pollinations";
+  return "auto";
+}
+
+async function generatePollinationsImage(opts: ComfyImageOpts): Promise<Buffer> {
+  const seed = Math.floor(Math.random() * 2_000_000_000);
+  const url =
+    "https://image.pollinations.ai/prompt/" +
+    encodeURIComponent(opts.prompt) +
+    `?width=1024&height=1024&nologo=true&seed=${seed}`;
+  const sig = opts.signal ? AbortSignal.any([opts.signal, AbortSignal.timeout(45000)]) : AbortSignal.timeout(45000);
+  const r = await fetch(url, { signal: sig });
+  if (!r.ok) throw Error(`Pollinations returned HTTP ${r.status}`);
+  const buf = Buffer.from(await r.arrayBuffer());
+  if (buf.length < 1000) throw Error("Pollinations returned an empty image.");
+  return applyMemeCaption(buf, opts.memeTop || "", opts.memeBottom || "");
+}
+
+async function generateSdTurboImage(opts: ComfyImageOpts): Promise<Buffer> {
+  const speechUrl = (process.env.SPEECH_URL || ("http://127.0.0.1:" + (process.env.SPEECH_PORT || "8765"))).replace(/\/+$/, "");
+  const sig = opts.signal ? AbortSignal.any([opts.signal, AbortSignal.timeout(180000)]) : AbortSignal.timeout(180000);
+  const r = await fetch(speechUrl + "/imagine", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ prompt: opts.prompt }),
+    signal: sig
+  });
+  if (!r.ok) {
+    const errText = await r.text().catch(() => "");
+    throw Error(errText || `Local SD-Turbo failed (HTTP ${r.status})`);
+  }
+  const rawPng = Buffer.from(await r.arrayBuffer());
+  return applyMemeCaption(rawPng, opts.memeTop || "", opts.memeBottom || "");
+}
+
 export async function generateComfyImage(opts: ComfyImageOpts): Promise<Buffer> {
+  const backend = resolveImageBackend();
+  if (backend === "off") {
+    throw Error("Image generation is disabled (IMAGE_BACKEND=off).");
+  }
+  if (backend === "pollinations") {
+    return generatePollinationsImage(opts);
+  }
+  if (backend === "sd-turbo") {
+    return generateSdTurboImage(opts);
+  }
+  if (backend === "auto" && !(await ensureComfyUI())) {
+    return generatePollinationsImage(opts);
+  }
+
   const first = await renderComfyImage(opts);
   if (first.pixelHash === null || first.pixelHash !== lastPixelHash) {
     lastPixelHash = first.pixelHash;
