@@ -136,7 +136,7 @@ Set `OLLAMA_MODEL=auto` and `WHISPER_MODEL=auto` to let Asa pick the right model
 1. In the Unraid terminal, install the template:
    ```bash
    mkdir -p /boot/config/plugins/dockerMan/templates-user
-   curl -fsSL https://raw.githubusercontent.com/lopezey/asa-local-ai/main/unraid/my-asa-local-ai.xml -o /boot/config/plugins/dockerMan/templates-user/my-asa-local-ai.xml
+   curl -fsSL https://raw.githubusercontent.com/lopezey/asabot/main/unraid/my-asa-local-ai.xml -o /boot/config/plugins/dockerMan/templates-user/my-asa-local-ai.xml
    ```
 2. In Unraid **Docker → Add Container**, pick **`AsaBot`**, paste your `DISCORD_TOKEN` and `DISCORD_GUILD_ID`, and click **Apply**.
    - Uses `ghcr.io/lopezey/asa-local-ai:cpu` (~2 GB smaller for CPU-only Unraid) or `:latest` for GPU passthrough.

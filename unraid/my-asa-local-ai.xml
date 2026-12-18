@@ -2,20 +2,20 @@
 <Container version="2">
   <Name>AsaBot</Name>
   <Repository>ghcr.io/lopezey/asa-local-ai:cpu</Repository>
-  <Registry>https://github.com/lopezey/asa-local-ai/pkgs/container/asa-local-ai</Registry>
+  <Registry>https://github.com/lopezey/asabot/pkgs/container/asa-local-ai</Registry>
   <Network>bridge</Network>
   <MyIP/>
   <Shell>bash</Shell>
   <Privileged>false</Privileged>
-  <Support>https://github.com/lopezey/asa-local-ai</Support>
-  <Project>https://github.com/lopezey/asa-local-ai</Project>
+  <Support>https://github.com/lopezey/asabot</Support>
+  <Project>https://github.com/lopezey/asabot</Project>
   <Overview>100% local multimodal Discord voice and chat AI (Whisper STT, Kokoro/LuxTTS voice, Ollama LLM/vision, live web search, and adaptive server style learning).&#xD;
 &#xD;
 Set OLLAMA_MODEL=auto and WHISPER_MODEL=auto to automatically pick the best model for your server's CPU/GPU/RAM, or switch live in Discord with /model.</Overview>
   <Category>AI: Tools:</Category>
   <WebUI/>
-  <TemplateURL>https://raw.githubusercontent.com/lopezey/asa-local-ai/main/unraid/my-asa-local-ai.xml</TemplateURL>
-  <Icon>https://raw.githubusercontent.com/lopezey/asa-local-ai/main/assets/asa-plushie.png</Icon>
+  <TemplateURL>https://raw.githubusercontent.com/lopezey/asabot/main/unraid/my-asa-local-ai.xml</TemplateURL>
+  <Icon>https://raw.githubusercontent.com/lopezey/asabot/main/assets/asa-plushie.png</Icon>
   <ExtraParams/>
   <PostArgs/>
   <CPUset/>

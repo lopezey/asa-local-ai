@@ -8,7 +8,7 @@ Open the Unraid terminal (`>_`) and run:
 
 ```bash
 mkdir -p /boot/config/plugins/dockerMan/templates-user
-curl -fsSL https://raw.githubusercontent.com/lopezey/asa-local-ai/main/unraid/my-asa-local-ai.xml -o /boot/config/plugins/dockerMan/templates-user/my-asa-local-ai.xml
+curl -fsSL https://raw.githubusercontent.com/lopezey/asabot/main/unraid/my-asa-local-ai.xml -o /boot/config/plugins/dockerMan/templates-user/my-asa-local-ai.xml
 ```
 
 ## 2. Add & Configure Asa in the Unraid GUI
