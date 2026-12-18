@@ -10,9 +10,9 @@ import { setTimeout as delay } from "node:timers/promises";
 import { createServer } from "node:net";
 import { createHash } from "node:crypto";
 import { downsample, upsample, rms } from "./audio.ts";
-import { health, transcribe, synthesize, generate, chatReply, warmModel, describeImage, model as activeModel, setActiveModel, listInstalledModels, type Message } from "./local.ts";
+import { health, transcribe, synthesize, generate, chatReply, warmModel, describeImage, chatTimeoutMs, model as activeModel, setActiveModel, listInstalledModels, type Message } from "./local.ts";
 import { shouldReply, cleanSpeech, cleanChatReply, stripBotMention, silenceMs, settleMs,
-  addressedToBot, splitIntoBursts, typingDelayMs, formatRecentChat, shouldChimeIn, isSkip,
+  addressedToBot, followsUpBot, splitIntoBursts, typingDelayMs, formatRecentChat, shouldChimeIn, isSkip,
   spokenText, systemPrompt, textSystemPrompt, silverContext, type Mode, type Utterance } from "./policy.ts";
 import { audioReady, watchConnection } from "./connection.ts";
 import { AmphionCall } from "./amphion/call.ts";
@@ -23,7 +23,7 @@ import { corpus, backfillChannel, stripCopiedLines, allLinesCopied, overusedWord
 import { needsWebSearch, webSearch, formatSearchContext, fetchImageAsBase64,
   isImageAttachment, isAudioAttachment, wantsVoiceNoteReply, pcm24kToWav,
   decodeAudioUrlTo16kPcm } from "./media.ts";
-import { parseImagineIntent, generateComfyImage, planVisualRequest, extractEmbeddedImagine, asksForVisual, conversationContext } from "./comfy.ts";
+import { parseImagineIntent, generateComfyImage, planVisualRequest, extractEmbeddedImagine, asksForVisual, conversationContext, ImageCooldownError } from "./comfy.ts";
 
 const token=process.env.DISCORD_TOKEN, guildId=process.env.DISCORD_GUILD_ID;
 if(!token||!guildId){
@@ -556,7 +556,9 @@ async function handleChatMessage(msg:DiscordMessage,chimeIn=false){
     if(bridge&&!allowed(bridge,msg.author.id,botId,msg.author.bot))return;
     // Like a person in the channel: answer a tag, a reply to one of her messages, or her name.
     const tagged=msg.mentions.has(botId,{ignoreEveryone:true,ignoreRoles:true});
-    if(!chimeIn&&!addressedToBot({tagged,repliedToBot:msg.mentions.repliedUser?.id===botId,text:msg.content||""},name)){
+    const addressed=chimeIn||addressedToBot({tagged,repliedToBot:msg.mentions.repliedUser?.id===botId,text:msg.content||""},name)||
+      await followsUpHerLastMessage(msg,botId);
+    if(!addressed){
       if(messageContentEnabled&&!isTestRun&&store.styleEnabled&&msg.content&&!corpus.isOptedOut(msg.author.id)){
         store.observeUtterance(msg.content,"text",name);
         corpus.add({id:msg.id,channelId:msg.channelId,authorId:msg.author.id,ts:msg.createdTimestamp,text:msg.content},name);
@@ -580,6 +582,12 @@ async function handleChatMessage(msg:DiscordMessage,chimeIn=false){
     raw=raw.replace(new RegExp("<@!?"+id+">","g"),"@"+label);
   }
   let said=stripBotMention(raw,botId);
+  // A bare "@Asa" means "answer what we're talking about": use what they said since her last message.
+  if(msg.inGuild()&&!chimeIn&&!said.trim()&&!msg.attachments.size&&!msg.reference){
+    const asked=await bareTagQuestion(msg,botId);
+    if(asked===null)return; // she is already answering it
+    said=asked;
+  }
 
   const audioAtt=[...msg.attachments.values()].find(a=>isAudioAttachment(a.contentType,a.name));
   const ownImageAtt=[...msg.attachments.values()].find(a=>isImageAttachment(a.contentType,a.name));
@@ -719,20 +727,30 @@ async function handleChatMessage(msg:DiscordMessage,chimeIn=false){
       const ownEarlier=existing.filter(m=>m.role==="assistant").map(m=>m.content);
       const overused=overusedWords(ownEarlier.slice(-5));
       const replySys=sys+(chimeIn?CHIME_NOTE:"")+(overused.length?`\nWords you've been overusing in your last replies (don't use them this time unless they bring them up): ${overused.join(", ")}.`:"");
-      let rawReply=await chatReply([{role:"system",content:replySys},...existing,liveTurn],AbortSignal.timeout(90000));
+      let rawReply=await chatReply([{role:"system",content:replySys},...existing,liveTurn],AbortSignal.timeout(chatTimeoutMs));
       const searchReq=rawReply.match(/^\s*\[\[\s*SEARCH\s*:\s*([^\]]+?)\s*\]\]\s*$/i);
+      let answerSys=replySys;
       if(searchReq&&!isTestRun&&process.env.WEB_SEARCH!=="false"){
         const extraResults=await webSearch(searchReq[1].trim());
-        const groundedSys=replySys+formatSearchContext(extraResults);
-        rawReply=await chatReply([{role:"system",content:groundedSys},...existing,liveTurn],AbortSignal.timeout(90000));
+        answerSys=replySys+formatSearchContext(extraResults)+NO_MORE_SEARCH;
+        rawReply=await chatReply([{role:"system",content:answerSys},...existing,liveTurn],AbortSignal.timeout(chatTimeoutMs));
       }
       rawReply=rawReply.replace(/\[\[\s*SEARCH\s*:[^\]]*\]\]/gi,"").trim();
+      // Asking to search again (or nothing at all) left no answer: ask once more for a plain one,
+      // so a direct question never ends in silence.
+      if(!rawReply&&!chimeIn){
+        console.warn("Reply was only a search request; asking for a direct answer.");
+        rawReply=(await chatReply([{role:"system",content:answerSys+NO_MORE_SEARCH},...existing,liveTurn],AbortSignal.timeout(chatTimeoutMs)))
+          .replace(/\[\[\s*SEARCH\s*:[^\]]*\]\]/gi,"").trim();
+      }
       const extracted=extractEmbeddedImagine(rawReply);
       // The small chat model sometimes adds image tags to ordinary replies; only render when the user asked for a picture.
       const embedded=extracted&&allowVisual?extracted:null;
       let out=cleanChatReply(extracted?extracted.cleanReply||(embedded?"here u go":"lol"):rawReply);
       // Match the server's learned emoji frequency instead of letting small models spam an emoji on every reply.
-      if(!isTestRun&&store.styleEnabled&&/\p{Extended_Pictographic}/u.test(out)&&!/emoji/i.test(said)){
+      // A short "what's wrong witchu 😭" keeps its 😭: that one is how the group reacts, not decoration.
+      const cryReaction=/😭\s*$/u.test(out)&&out.trim().split(/\s+/).length<=6;
+      if(!isTestRun&&store.styleEnabled&&!cryReaction&&/\p{Extended_Pictographic}/u.test(out)&&!/emoji/i.test(said)){
         if(Math.random()>Math.max(0.06,store.emojiRate())){
           const noEmoji=out.replace(/[\p{Extended_Pictographic}\uFE0F\u200D]/gu,"").replace(/[ \t]{2,}/g," ").replace(/ +([,.!?])/g,"$1").trim();
           if(noEmoji)out=noEmoji;
@@ -757,14 +775,17 @@ async function handleChatMessage(msg:DiscordMessage,chimeIn=false){
         const retryMessages:Message[]=repeated?
           [{role:"system",content:replySys+"\n"+feedback},...existing,liveTurn]:
           [{role:"system",content:replySys},...existing,liveTurn,{role:"assistant",content:out},{role:"user",content:feedback}];
-        const retry=await chatReply(retryMessages,AbortSignal.timeout(repeated?90000:15000)).catch(()=>"");
+        const retry=await chatReply(retryMessages,AbortSignal.timeout(repeated?chatTimeoutMs:15000)).catch(()=>"");
         const retryText=cleanChatReply(extractEmbeddedImagine(retry)?.cleanReply??retry);
         if(retryText&&!repeats(retryText)&&!isSkip(retryText)&&
            (repeated || (compare && casualTurn(said,retryText) && styleScore(compare,preferences,said,retryText)>styleScore(compare,preferences,said,out))))out=retryText;
         else if(allLinesCopied(out,shownLines))out="";
       }
       out=stripCopiedLines(out,shownLines);
-      if(!out||(chimeIn&&isSkip(out)))return;
+      if(!out||(chimeIn&&isSkip(out))){
+        if(!chimeIn)console.warn("Dropped an empty or copied reply to:",said.slice(0,120));
+        return;
+      }
 
       if(!chatThreads.has(msg.channelId)&&chatThreads.size>=32){
         const oldest=chatThreads.keys().next().value;
@@ -812,7 +833,8 @@ async function handleChatMessage(msg:DiscordMessage,chimeIn=false){
       if(!isTestRun)void maybeExtractMemoryFact(speaker,said);
     }catch(err){
       console.error("Chat reply failed:",(err as Error).message);
-      if(!chimeIn)await channel.send({content:"Couldn't finish that right now — "+(err as Error).message.slice(0,180),allowedMentions:{parse:[]}})
+      const content=err instanceof ImageCooldownError?COOLDOWN_LINE:"Couldn't finish that right now — "+(err as Error).message.slice(0,180);
+      if(!chimeIn)await channel.send({content,allowedMentions:{parse:[]}})
         .catch(()=>{});
     }
   }).finally(()=>{
@@ -820,6 +842,36 @@ async function handleChatMessage(msg:DiscordMessage,chimeIn=false){
     if(typing)clearInterval(typing);
   });
 }
+/** The next message after hers, soon after, that questions what she said ("so is that a yes or no"). */
+async function followsUpHerLastMessage(msg:DiscordMessage,botId:string):Promise<boolean>{
+  if(!followsUpBot({text:msg.content||"",prevIsBot:true,msSincePrev:0}))return false;
+  const prev=(await msg.channel.messages.fetch({limit:1,before:msg.id}).catch(()=>null))?.first();
+  return !!prev&&followsUpBot({text:msg.content||"",prevIsBot:prev.author.id===botId,msSincePrev:msg.createdTimestamp-prev.createdTimestamp});
+}
+/**
+ * For a message that is only a tag: what this person said since her last message (last 3 minutes),
+ * or a note to weigh in on the conversation. null when those lines already reach her on their own
+ * (they tagged or replied to her, or followed up on her answer), so she doesn't answer twice.
+ */
+async function bareTagQuestion(msg:DiscordMessage,botId:string):Promise<string|null>{
+  const recent=await msg.channel.messages.fetch({limit:12,before:msg.id}).catch(()=>null);
+  const since:DiscordMessage[]=[];let hers:DiscordMessage|undefined;
+  for(const m of recent?.values()||[]){ // newest first
+    if(msg.createdTimestamp-m.createdTimestamp>180_000)break;
+    if(m.author.id===botId){hers=m;break}
+    since.unshift(m);
+  }
+  const theirs=since.filter(m=>m.author.id===msg.author.id&&m.content);
+  const reachesHer=(m:DiscordMessage)=>m.mentions.has(botId,{ignoreEveryone:true,ignoreRoles:true})||m.mentions.repliedUser?.id===botId||
+    (m===since[0]&&!!hers&&followsUpBot({text:m.content,prevIsBot:true,msSincePrev:m.createdTimestamp-hers.createdTimestamp}));
+  const open=theirs.filter(m=>!reachesHer(m));
+  if(theirs.length&&!open.length)return null;
+  if(open.length)return open.map(m=>stripBotMention(m.content,botId)).join("\n").slice(0,700);
+  return "(just tagged you with no message: give your take on what everyone's talking about right now, or answer the question that's still open)";
+}
+const NO_MORE_SEARCH="\nYou already looked this up: the web results above are all you get. Answer now in plain text and never write [[SEARCH: ...]] again.";
+// The free image service only allows one picture every 45 seconds; say so like a person would.
+const COOLDOWN_LINE="image gen's on cooldown rn, try again in a minute";
 client.on(Events.MessageCreate,msg=>{void handleChatMessage(msg)});
 // Keep the saved chat history in step with Discord: deleted messages are forgotten, edits re-saved.
 client.on(Events.MessageDelete,msg=>{corpus.remove(msg.id)});
@@ -851,7 +903,7 @@ client.on(Events.InteractionCreate,async i=>{
   if(!i.isChatInputCommand())return;
   try{await handle(i)}catch(err){
     console.error("Command error:",(err as Error).message);
-    const content=(err as Error).message;
+    const content=err instanceof ImageCooldownError?COOLDOWN_LINE:(err as Error).message;
     if(i.deferred||i.replied)await i.followUp({content,flags:MessageFlags.Ephemeral}).catch(()=>{});
     else await i.reply({content,flags:MessageFlags.Ephemeral}).catch(()=>{});
   }

@@ -113,3 +113,26 @@ test("a SKIP reply means she stays quiet", () => {
   assert.equal(isSkip("  skip."), true);
   assert.equal(isSkip("skipping class tomorrow lol"), false);
 });
+
+test("a quick question right after her answer counts as talking to her", async () => {
+  const { followsUpBot } = await import("../src/policy.ts");
+  for (const text of ["so is that a yes or no", "wait why", "u sure?", "is that a yes"]) {
+    assert.equal(followsUpBot({ text, prevIsBot: true, msSincePrev: 20_000 }), true, text);
+  }
+  // Someone else spoke in between, too late, or not a follow-up.
+  assert.equal(followsUpBot({ text: "so is that a yes or no", prevIsBot: false, msSincePrev: 20_000 }), false);
+  assert.equal(followsUpBot({ text: "so is that a yes or no", prevIsBot: true, msSincePrev: 300_000 }), false);
+  assert.equal(followsUpBot({ text: "lmao", prevIsBot: true, msSincePrev: 5_000 }), false);
+  assert.equal(followsUpBot({ text: "gonna hop on later", prevIsBot: true, msSincePrev: 5_000 }), false);
+});
+
+test("hot-button questions get a real stance, without hate toward groups", () => {
+  const prompt = textSystemPrompt("Asa", false);
+  assert.match(prompt, /pick a side and say it bluntly/);
+  assert.match(prompt, /straight yes or no/);
+  assert.match(prompt, /never with slurs or hate toward a whole group/);
+});
+
+test("weird or sus messages get an incredulous reaction, not a flirty comeback", () => {
+  assert.match(textSystemPrompt("Asa", false), /what's wrong witchu 😭/);
+});

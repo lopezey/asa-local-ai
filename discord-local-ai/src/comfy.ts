@@ -37,16 +37,32 @@ const RESTYLE_VERB =
 export function parseImagineIntent(text: string, hasSourceImage: boolean): ImagineIntent | null {
   const trimmed = text.trim();
   if (!trimmed || NON_VISUAL_EXCLUSION.test(trimmed)) return null;
+  const whole = matchIntent(trimmed, hasSourceImage);
+  if (whole) return whole.intent;
+  // "who's the most broke person in here. Generate an image": the ask is its own sentence after
+  // the subject. A bare "generate an image" draws what the whole message is about.
+  const sentences = trimmed.split(/(?<=[.!?])\s+|\n+/).map(x => x.trim()).filter(Boolean);
+  if (sentences.length < 2) return null;
+  for (const sentence of sentences) {
+    const hit = matchIntent(sentence, hasSourceImage);
+    if (!hit) continue;
+    return hit.subjectless ? { ...hit.intent, prompt: trimmed.slice(0, 420) } : hit.intent;
+  }
+  return null;
+}
+
+function matchIntent(trimmed: string, hasSourceImage: boolean): { intent: ImagineIntent; subjectless?: boolean } | null {
+  if (NON_VISUAL_EXCLUSION.test(trimmed)) return null;
 
   const core = trimmed.replace(LEAD_IN, "").trim();
   const drawMatch = core.match(DIRECT_DRAW_VERB);
   if (drawMatch && drawMatch[1].trim().length >= 2) {
     const body = drawMatch[1].trim().slice(0, 420);
-    return {
+    return { intent: {
       mode: hasSourceImage ? "reimagine" : "generate",
       prompt: body,
       isMeme: /\bmeme\b|\bsaying\s+["']?.+/i.test(trimmed)
-    };
+    } };
   }
 
   const nounMatch = core.match(VISUAL_NOUN_PATTERN);
@@ -55,17 +71,17 @@ export function parseImagineIntent(text: string, hasSourceImage: boolean): Imagi
     const rest = (nounMatch[2] || "").trim();
     // "GENERATE AN IMAGE!" names no subject: draw what the conversation is about (the planner gets it).
     if (noun !== "meme" && !rest.replace(/[^\p{L}\p{N}]+/gu, "")) {
-      return { mode: "generate", prompt: core.slice(0, 420), isMeme: false };
+      return { intent: { mode: "generate", prompt: core.slice(0, 420), isMeme: false }, subjectless: true };
     }
     const cleanedPrompt = (noun === "meme" ? `${noun} ${rest}` : rest.replace(/^(?:of|about|with|showing|featuring|where)\s+/i, "") || core)
       .trim()
       .slice(0, 420);
     if (cleanedPrompt.length >= 2) {
-      return {
+      return { intent: {
         mode: hasSourceImage ? "reimagine" : "generate",
         prompt: cleanedPrompt,
         isMeme: noun === "meme" || /\bsaying\s+["']?.+/i.test(trimmed)
-      };
+      } };
     }
   }
 
@@ -73,15 +89,15 @@ export function parseImagineIntent(text: string, hasSourceImage: boolean): Imagi
     if (/^(?:what|who|where|why|how|when|is\s+this|does\s+this|can\s+you\s+read)\b/i.test(trimmed)) {
       return null;
     }
-    return {
+    return { intent: {
       mode: "reimagine",
       prompt: trimmed.slice(0, 420),
       isMeme: /\bmeme\b|\bsaying\s+["']?.+/i.test(trimmed)
-    };
+    } };
   }
 
   if (LOOK_FOLLOWUP.test(trimmed) || BARE_REFERENCE.test(trimmed)) {
-    return { mode: hasSourceImage ? "reimagine" : "generate", prompt: trimmed.slice(0, 420), isMeme: /\bmeme\b/i.test(trimmed) };
+    return { intent: { mode: hasSourceImage ? "reimagine" : "generate", prompt: trimmed.slice(0, 420), isMeme: /\bmeme\b/i.test(trimmed) }, subjectless: BARE_REFERENCE.test(trimmed) };
   }
   return null;
 }
@@ -482,18 +498,45 @@ export function resolveImageBackend(): ImageBackend {
   return "auto";
 }
 
-async function generatePollinationsImage(opts: ComfyImageOpts): Promise<Buffer> {
-  const seed = Math.floor(Math.random() * 2_000_000_000);
-  const url =
-    "https://image.pollinations.ai/prompt/" +
-    encodeURIComponent(opts.prompt) +
-    `?width=1024&height=1024&nologo=true&seed=${seed}`;
-  const sig = opts.signal ? AbortSignal.any([opts.signal, AbortSignal.timeout(45000)]) : AbortSignal.timeout(45000);
-  const r = await fetch(url, { signal: sig });
-  if (!r.ok) throw Error(`Pollinations returned HTTP ${r.status}`);
-  const buf = Buffer.from(await r.arrayBuffer());
-  if (buf.length < 1000) throw Error("Pollinations returned an empty image.");
-  return applyMemeCaption(buf, opts.memeTop || "", opts.memeBottom || "");
+/** Thrown when the image service is on cooldown, so callers can say so in a human way. */
+export class ImageCooldownError extends Error {}
+
+// Without a key, Pollinations allows one image every 45 seconds per network and answers 402
+// otherwise. Requests go one at a time, and a 402 waits out its Retry-After before trying again.
+let pollinationsChain: Promise<unknown> = Promise.resolve();
+const POLLINATIONS_MAX_WAIT_S = 60;
+
+function generatePollinationsImage(opts: ComfyImageOpts): Promise<Buffer> {
+  const run = pollinationsChain.then(() => pollinationsRequest(opts));
+  pollinationsChain = run.catch(() => {});
+  return run;
+}
+
+async function pollinationsRequest(opts: ComfyImageOpts): Promise<Buffer> {
+  const key = (process.env.POLLINATIONS_API_KEY || "").trim();
+  for (let attempt = 0; ; attempt++) {
+    const seed = Math.floor(Math.random() * 2_000_000_000);
+    const url =
+      "https://image.pollinations.ai/prompt/" +
+      encodeURIComponent(opts.prompt) +
+      `?width=1024&height=1024&nologo=true&seed=${seed}`;
+    const sig = opts.signal ? AbortSignal.any([opts.signal, AbortSignal.timeout(60000)]) : AbortSignal.timeout(60000);
+    const r = await fetch(url, { signal: sig, headers: key ? { Authorization: `Bearer ${key}` } : {} });
+    if (r.status === 402 || r.status === 429) {
+      const wait = Number(r.headers.get("retry-after")) || 45;
+      await r.body?.cancel().catch(() => {});
+      if (attempt >= 2 || wait > POLLINATIONS_MAX_WAIT_S) {
+        throw new ImageCooldownError(`Pollinations free limit hit (retry in ${wait}s). Set POLLINATIONS_API_KEY to remove it.`);
+      }
+      console.warn(`Pollinations free limit hit; retrying in ${wait}s.`);
+      await delay((wait + 1) * 1000, undefined, { signal: opts.signal });
+      continue;
+    }
+    if (!r.ok) throw Error(`Pollinations returned HTTP ${r.status}`);
+    const buf = Buffer.from(await r.arrayBuffer());
+    if (buf.length < 1000) throw Error("Pollinations returned an empty image.");
+    return applyMemeCaption(buf, opts.memeTop || "", opts.memeBottom || "");
+  }
 }
 
 async function generateSdTurboImage(opts: ComfyImageOpts): Promise<Buffer> {

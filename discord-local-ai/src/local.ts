@@ -70,6 +70,10 @@ export async function* generate(messages:Message[], signal:AbortSignal):AsyncGen
   } finally { await reader.cancel().catch(()=>{}); }
 }
 
+// A CPU-only host reads ~60 prompt tokens/s and writes ~9 tokens/s: a long answer after a web
+// search can take well over a minute, so give text replies more time than voice.
+export const chatTimeoutMs=Number(process.env.CHAT_TIMEOUT_MS)||180_000;
+
 export async function chatReply(messages:Message[], signal:AbortSignal, training = false):Promise<string>{
   const hasImages=messages.some(m=>m.images&&m.images.length>0);
   const targetModel=hasImages?visionModel:model;
@@ -80,11 +84,11 @@ export async function chatReply(messages:Message[], signal:AbortSignal, training
       ? {seed:Math.floor(Math.random()*2147483647),temperature:0.87,top_p:0.93,repeat_penalty:1.08,num_predict:180,num_ctx:3072}
       : {temperature:0.68,top_p:0.9,repeat_penalty:1.08,num_predict:360,num_ctx:3072}});
   let r=await fetch(ollama+"/api/chat",{method:"POST",headers:{"Content-Type":"application/json"},
-    body:payload(targetModel),signal:AbortSignal.any([signal,AbortSignal.timeout(90000)])});
+    body:payload(targetModel),signal:AbortSignal.any([signal,AbortSignal.timeout(chatTimeoutMs)])});
   if(!r.ok&&hasImages&&targetModel!==model){
     // Graceful fallback if vision model isn't pulled yet
     r=await fetch(ollama+"/api/chat",{method:"POST",headers:{"Content-Type":"application/json"},
-      body:payload(model),signal:AbortSignal.any([signal,AbortSignal.timeout(90000)])});
+      body:payload(model),signal:AbortSignal.any([signal,AbortSignal.timeout(chatTimeoutMs)])});
   }
   if(!r.ok)throw Error("Local service HTTP "+r.status+" at "+ollama+"/api/chat");
   const data=await r.json() as {message?:{content?:string};error?:string};

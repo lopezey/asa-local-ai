@@ -56,3 +56,15 @@ test("a bare 'generate an image' is a request that takes its subject from the co
   }
   assert.equal(parseImagineIntent("generate an image of a cat", false)?.prompt, "a cat");
 });
+
+test("a picture request in its own sentence after the subject is recognized", () => {
+  const s = "who is the most chopped and broke person in here. Generate an image";
+  const intent = parseImagineIntent(s, false);
+  assert.ok(intent);
+  assert.equal(intent.mode, "generate");
+  // A bare "generate an image" draws what the whole message is about.
+  assert.equal(intent.prompt, s);
+  assert.equal(parseImagineIntent("lmao that's crazy. draw me a frog in a hoodie", false)?.prompt, "a frog in a hoodie");
+  assert.equal(parseImagineIntent("who is the most broke person in here. be honest", false), null);
+  assert.equal(parseImagineIntent("what does this meme mean. explain it", true), null);
+});
