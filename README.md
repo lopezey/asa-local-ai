@@ -9,7 +9,8 @@
 - **Real-Time Voice Calls (`/join`):** Low-latency local pipeline (`Discord Opus → faster-whisper STT → Ollama LLM → Kokoro / LuxTTS voice synthesis → 48 kHz Discord audio`) with automatic barge-in interruption and speaker tracking.
 - **Full-Duplex Bridge Mode (`VOICE_BACKEND=amphion`):** Optional 20 ms streaming WebSocket adapter for [AmphionLive-1.0](discord-local-ai/AMPHION.md) with 48-tap sinc resampling, sticky/loudest floor selection, and echo suppression.
 - **Instagram-Style `@Asa` Chat & DMs:** Tag `@Asa` in any text channel, reply to threads, or DM directly with per-channel memory and natural burst-typing.
-- **Local Image & Meme Generation (`/imagine` or `@Asa make a meme...`):** Auto-starts local **ComfyUI (SDXL)** on demand, supports conversational image restyling, and overlays Impact meme captions cleanly via Pillow.
+- **Image & Meme Generation (`/imagine` or `@Asa make a meme...`):** Supports local **ComfyUI (SDXL)** on GPU hosts, local **SD-Turbo** (`/imagine` on CPU/GPU), or zero-CPU **Pollinations** (`IMAGE_BACKEND=pollinations`), with Impact meme captions overlaid locally via Pillow.
+- **Auto Hardware Scaling & Live `/model` Switching:** With `OLLAMA_MODEL=auto` and `WHISPER_MODEL=auto`, Asa detects your GPU VRAM / RAM at startup (`qwen3:8b`, `qwen3:4b-instruct`, or `qwen3:1.7b`), and `/model` lets you switch models live in Discord.
 - **Multimodal Vision & Voice Notes:** Understands attached screenshots/images via `gemma3:4b` and transcribes/replies to Discord `.ogg` voice notes in Asa's voice.
 - **Live Web Search + Wiki Reader:** Queries Bing RSS, Google News RSS, Steam News, and Wikipedia—and extracts readable text from wiki/guide pages for up-to-date answers.
 - **Adaptive Style & Memory Learning:** Learns server phrasing cadence, vocabulary, and emoji frequency (`data/store.json`), with an interactive web trainer (`Train Asa.cmd`) and bulk Discord export support (`npm run train-style`).
@@ -25,7 +26,8 @@ discord-local-ai/
 │   ├── index.ts        # Discord bot, slash commands, voice call & @mention chat orchestrator
 │   ├── local.ts        # Ollama streaming chat, vision routing, local speech HTTP client
 │   ├── speech/         # (see speech/server.py) Whisper STT + Kokoro / LuxTTS voice clone
-│   ├── comfy.ts        # On-demand ComfyUI SDXL workflow builder, restyling & meme planner
+│   ├── hardware.ts     # GPU VRAM & RAM tier detection for OLLAMA_MODEL=auto
+│   ├── comfy.ts        # ComfyUI SDXL, SD-Turbo, Pollinations & meme caption pipeline
 │   ├── search.ts       # Multi-source live web search + wiki page text extraction
 │   ├── media.ts        # Voice note Ogg/WAV decoding, attachment helpers, WAV encoding
 │   ├── memory.ts       # Persistent facts & adaptive server style profile
@@ -61,7 +63,7 @@ See [discord-local-ai/README.md](discord-local-ai/README.md) for full configurat
 
 ## Quick Start (Unraid / Docker)
 
-- **Native Unraid Docker GUI:** See [UNRAID.md](UNRAID.md) for the 1-line template install (`unraid/my-asa-local-ai.xml`) using the pre-built public image `ghcr.io/lopezey/asa-local-ai:latest` with automatic hardware-tier model selection (`OLLAMA_MODEL=auto`, `WHISPER_MODEL=auto`).
+- **Native Unraid Docker GUI:** See [UNRAID.md](UNRAID.md) for the 1-line template install (`unraid/my-asa-local-ai.xml`) using `ghcr.io/lopezey/asa-local-ai:cpu` (slim CPU-only image) or `:latest` (with GPU libraries) and automatic hardware-tier model selection (`OLLAMA_MODEL=auto`, `WHISPER_MODEL=auto`).
 - **Docker Compose:**
   ```bash
   cp discord-local-ai/.env.example discord-local-ai/.env   # set DISCORD_TOKEN & DISCORD_GUILD_ID
