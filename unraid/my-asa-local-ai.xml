@@ -1,0 +1,41 @@
+<?xml version="1.0"?>
+<Container version="2">
+  <Name>Asa-Local-AI</Name>
+  <Repository>ghcr.io/lopezey/asa-local-ai:latest</Repository>
+  <Registry>https://github.com/lopezey/asa-local-ai/pkgs/container/asa-local-ai</Registry>
+  <Network>bridge</Network>
+  <MyIP/>
+  <Shell>bash</Shell>
+  <Privileged>false</Privileged>
+  <Support>https://github.com/lopezey/asa-local-ai</Support>
+  <Project>https://github.com/lopezey/asa-local-ai</Project>
+  <Overview>100% local multimodal Discord voice and chat AI (Whisper STT, Kokoro/LuxTTS voice, Ollama LLM/vision, live web search, and adaptive server style learning).&#xD;
+&#xD;
+Set OLLAMA_MODEL=auto and WHISPER_MODEL=auto to automatically pick the best model for your server's CPU/GPU/RAM, or switch live in Discord with /model.</Overview>
+  <Category>AI: Tools:</Category>
+  <WebUI/>
+  <TemplateURL>https://raw.githubusercontent.com/lopezey/asa-local-ai/main/unraid/my-asa-local-ai.xml</TemplateURL>
+  <Icon>https://raw.githubusercontent.com/lopezey/asa-local-ai/main/discord-local-ai/launcher/asa-icon.png</Icon>
+  <ExtraParams/>
+  <PostArgs/>
+  <CPUset/>
+  <DateInstalled/>
+  <DonateText/>
+  <DonateLink/>
+  <Requires/>
+  <Config Name="Discord Bot Token" Target="DISCORD_TOKEN" Default="" Mode="" Description="Your Discord bot token from the Discord Developer Portal." Type="Variable" Display="always" Required="true" Mask="true"/>
+  <Config Name="Discord Server (Guild) ID" Target="DISCORD_GUILD_ID" Default="" Mode="" Description="Right-click your Discord server icon -> Copy Server ID." Type="Variable" Display="always" Required="true" Mask="false"/>
+  <Config Name="Bot Name" Target="BOT_NAME" Default="Asa" Mode="" Description="Display/trigger name (Asa is pronounced Ah-sa)." Type="Variable" Display="always" Required="false" Mask="false">Asa</Config>
+  <Config Name="Ollama Model" Target="OLLAMA_MODEL" Default="auto" Mode="" Description="auto picks the best model for your hardware (e.g. qwen3:4b-instruct on 32GB CPU, qwen3:8b on >=12GB GPU)." Type="Variable" Display="always" Required="false" Mask="false">auto</Config>
+  <Config Name="Whisper STT Model" Target="WHISPER_MODEL" Default="auto" Mode="" Description="auto picks tiny.en on CPU-only or base.en on GPU." Type="Variable" Display="always" Required="false" Mask="false">auto</Config>
+  <Config Name="Voice Preset" Target="VOICE" Default="asa" Mode="" Description="asa (conversational), af_heart, af_bella, af_sarah, am_adam, am_michael." Type="Variable" Display="always" Required="false" Mask="false">asa</Config>
+  <Config Name="Conversation Mode" Target="MODE" Default="active" Mode="" Description="active (reply to most turns), social (occasional banter), or name (only when addressed)." Type="Variable" Display="always" Required="false" Mask="false">active</Config>
+  <Config Name="Personality" Target="PERSONALITY" Default="Warm, candid, dry-witted friend on a late-night call — relaxed spoken rhythm, genuine curiosity, playful teasing, never stiff or assistant-like." Mode="" Description="Custom personality prompt for Asa." Type="Variable" Display="always" Required="false" Mask="false">Warm, candid, dry-witted friend on a late-night call — relaxed spoken rhythm, genuine curiosity, playful teasing, never stiff or assistant-like.</Config>
+  <Config Name="Message Content Intent" Target="MESSAGE_CONTENT_INTENT" Default="true" Mode="" Description="Set true if Message Content Intent is enabled in Discord Developer Portal (lets Asa scan channels and learn group style)." Type="Variable" Display="always" Required="false" Mask="false">true</Config>
+  <Config Name="Live Web Search" Target="WEB_SEARCH" Default="true" Mode="" Description="Enable automatic web search and wiki lookups." Type="Variable" Display="always" Required="false" Mask="false">true</Config>
+  <Config Name="Style Learning" Target="STYLE_LEARNING" Default="true" Mode="" Description="Learn your Discord server's phrasing, slang, and emoji rate." Type="Variable" Display="always" Required="false" Mask="false">true</Config>
+  <Config Name="ComfyUI Image Generation" Target="COMFYUI_ENABLED" Default="false" Mode="" Description="Set false on CPU-only servers, or true with COMFYUI_URL pointing to a GPU host." Type="Variable" Display="always" Required="false" Mask="false">false</Config>
+  <Config Name="Memory &amp; Style Data" Target="/app/data" Default="/mnt/user/appdata/asa-local-ai/data" Mode="rw" Description="Persistent memory facts and learned server style." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/asa-local-ai/data</Config>
+  <Config Name="Speech Models Cache" Target="/app/speech/models" Default="/mnt/user/appdata/asa-local-ai/speech-models" Mode="rw" Description="Cached Whisper and Kokoro voice models." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/asa-local-ai/speech-models</Config>
+  <Config Name="Ollama Models Cache" Target="/app/ollama_models" Default="/mnt/user/appdata/asa-local-ai/ollama" Mode="rw" Description="Downloaded Ollama LLM weights." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/asa-local-ai/ollama</Config>
+</Container>
