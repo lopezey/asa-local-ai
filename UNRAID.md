@@ -17,7 +17,7 @@ curl -fsSL https://raw.githubusercontent.com/lopezey/asa-local-ai/main/unraid/my
 2. Under **Template**, select **`AsaBot`**.
 3. Paste your **`Discord Bot Token`** and **`Discord Server (Guild) ID`**.
 4. Leave `Ollama Model` and `Whisper STT Model` on **`auto`** (on a Ryzen 5 3600 + 32 GB RAM CPU-only server, Asa automatically picks `qwen3:4b-instruct` + `tiny.en`).
-5. `Image Backend` defaults to **`pollinations`** (free, 0% CPU on Unraid, with local meme captions). The free tier allows one image every 45 seconds per network; Asa waits out the cooldown, or you can set `Pollinations API Key` to remove the limit. You can also set it to `sd-turbo`, `comfyui` (pointing `COMFYUI_URL` to a GPU PC), or `off`.
+5. `Image Backend` defaults to **`pollinations`** (free, 0% CPU on Unraid, with local meme captions). The free tier allows one image every 45 seconds per network; Asa waits out the cooldown, or you can set `Pollinations API Key` to remove the limit. You can also set it to `sd-turbo`, `comfyui`, or `off`. To use a GPU PC on your network, start ComfyUI there with `--listen 0.0.0.0 --port 8188`, allow port 8188 through its firewall, then set `ComfyUI Image Generation` to `true` and `ComfyUI URL` to `http://<pc-ip>:8188`. With `Image Backend` on `auto`, Asa uses the PC when it's on and Pollinations when it's off.
 6. Click **Apply**.
 
 > **Image tags:** The template uses `ghcr.io/lopezey/asa-local-ai:cpu` (~2 GB smaller, strips unused CUDA/ROCm libraries for CPU-only Unraid `docker.img` space). If you pass through an NVIDIA or AMD GPU, switch the Repository to `ghcr.io/lopezey/asa-local-ai:latest`.
