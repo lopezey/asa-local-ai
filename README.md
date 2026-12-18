@@ -1,74 +1,164 @@
-# Asa — Local Multimodal Discord Voice & Chat AI
+<div align="center">
+  <img src="assets/asa-logo.png" alt="Asa Plushie Logo" width="160" />
 
-**Asa** is a 100% local, privacy-first Discord AI companion featuring real-time voice calls, `@mention` & DM chat, vision, live web search, local SDXL image/meme generation, voice cloning, and adaptive server style learning—packaged with a native Windows system-tray launcher (`Asa.exe`) and an optional full-duplex **AmphionLive-1.0** WebSocket bridge.
+  <h1>Asa — Local Multimodal Discord AI</h1>
+  <p><strong>Real-time voice calls, @mention &amp; DM chat, vision, live web search, image/meme generation, voice cloning, and adaptive group-style learning — running locally on Windows or Unraid.</strong></p>
+
+  <p>
+    <img src="https://img.shields.io/badge/Node.js-24_LTS-339933?style=flat-square&logo=nodedotjs&logoColor=white" alt="Node 24" />
+    <img src="https://img.shields.io/badge/TypeScript-5.9-3178C6?style=flat-square&logo=typescript&logoColor=white" alt="TypeScript" />
+    <img src="https://img.shields.io/badge/Python-3.11-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python 3.11" />
+    <img src="https://img.shields.io/badge/.NET-8_Tray_App-512BD4?style=flat-square&logo=dotnet&logoColor=white" alt=".NET 8" />
+    <img src="https://img.shields.io/badge/Docker-GHCR_CPU_%26_GPU-2496ED?style=flat-square&logo=docker&logoColor=white" alt="Docker" />
+    <img src="https://img.shields.io/badge/Tests-72_Passing-2ea44f?style=flat-square" alt="72 Tests Passing" />
+  </p>
+
+  <p>
+    <a href="#features">Features</a> •
+    <a href="#architecture">Architecture</a> •
+    <a href="#commands">Commands</a> •
+    <a href="#auto-hardware-scaling">Hardware Scaling</a> •
+    <a href="#quick-start">Quick Start</a> •
+    <a href="UNRAID.md">Unraid Guide</a>
+  </p>
+</div>
 
 ---
 
-## Highlights
+## Features
 
-- **Real-Time Voice Calls (`/join`):** Low-latency local pipeline (`Discord Opus → faster-whisper STT → Ollama LLM → Kokoro / LuxTTS voice synthesis → 48 kHz Discord audio`) with automatic barge-in interruption and speaker tracking.
-- **Full-Duplex Bridge Mode (`VOICE_BACKEND=amphion`):** Optional 20 ms streaming WebSocket adapter for [AmphionLive-1.0](discord-local-ai/AMPHION.md) with 48-tap sinc resampling, sticky/loudest floor selection, and echo suppression.
-- **Instagram-Style `@Asa` Chat & DMs:** Tag `@Asa` in any text channel, reply to threads, or DM directly with per-channel memory and natural burst-typing.
-- **Image & Meme Generation (`/imagine` or `@Asa make a meme...`):** Supports local **ComfyUI (SDXL)** on GPU hosts, local **SD-Turbo** (`/imagine` on CPU/GPU), or zero-CPU **Pollinations** (`IMAGE_BACKEND=pollinations`), with Impact meme captions overlaid locally via Pillow.
-- **Auto Hardware Scaling & Live `/model` Switching:** With `OLLAMA_MODEL=auto` and `WHISPER_MODEL=auto`, Asa detects your GPU VRAM / RAM at startup (`qwen3:8b`, `qwen3:4b-instruct`, or `qwen3:1.7b`), and `/model` lets you switch models live in Discord.
-- **Multimodal Vision & Voice Notes:** Understands attached screenshots/images via `gemma3:4b` and transcribes/replies to Discord `.ogg` voice notes in Asa's voice.
-- **Live Web Search + Wiki Reader:** Queries Bing RSS, Google News RSS, Steam News, and Wikipedia—and extracts readable text from wiki/guide pages for up-to-date answers.
-- **Adaptive Style & Memory Learning:** Learns server phrasing cadence, vocabulary, and emoji frequency (`data/store.json`), with an interactive web trainer (`Train Asa.cmd`) and bulk Discord export support (`npm run train-style`).
-- **Native Windows Tray Launcher:** C# / .NET 8 WinForms tray app ([`launcher/`](discord-local-ai/launcher)) using a Windows Job Object so Task Manager groups all child processes under **Asa** and exits cleanly together.
+| Capability | How It Works |
+|---|---|
+| **Real-Time Voice Calls** | `Discord Opus → faster-whisper STT → Ollama LLM → Kokoro / LuxTTS → 48 kHz Discord` with barge-in interruption and per-speaker tracking. |
+| **Full-Duplex Bridge** | Optional `VOICE_BACKEND=amphion` 20 ms streaming WebSocket adapter for [AmphionLive-1.0](discord-local-ai/AMPHION.md) with 48-tap sinc resampling and echo suppression. |
+| **@Asa Chat & DMs** | Tag `@Asa` in any text channel, reply to threads, or DM directly with per-channel memory, typing indicators, and natural multi-message bursts. |
+| **Vision & Voice Notes** | Understands attached screenshots/images via `gemma3:4b` and transcribes/replies to Discord `.ogg` voice messages in Asa's voice. |
+| **Image & Meme Gen** | Supports local **ComfyUI (SDXL)** on GPU, local **SD-Turbo** (`/imagine` endpoint), or zero-CPU **Pollinations**, with Impact meme captions overlaid locally via Pillow. |
+| **Live Web + Wiki Search** | Queries Bing RSS, Google News RSS, Steam News, and Wikipedia—and extracts readable text from wiki pages so answers stay current across any franchise. |
+| **Group Style Learning** | Auto-scans channel history into a TF-IDF phrasing corpus (`corpus.jsonl`) and style profile (`store.json`) to mirror your server's cadence, slang, and emoji rate. |
+| **Native Windows Tray App** | C# / .NET 8 launcher ([`launcher/`](discord-local-ai/launcher)) using a Windows Job Object so Task Manager groups all child processes under **Asa** and exits cleanly together. |
 
 ---
 
 ## Architecture
 
-```text
-discord-local-ai/
-├── src/
-│   ├── index.ts        # Discord bot, slash commands, voice call & @mention chat orchestrator
-│   ├── local.ts        # Ollama streaming chat, vision routing, local speech HTTP client
-│   ├── speech/         # (see speech/server.py) Whisper STT + Kokoro / LuxTTS voice clone
-│   ├── hardware.ts     # GPU VRAM & RAM tier detection for OLLAMA_MODEL=auto
-│   ├── comfy.ts        # ComfyUI SDXL, SD-Turbo, Pollinations & meme caption pipeline
-│   ├── search.ts       # Multi-source live web search + wiki page text extraction
-│   ├── media.ts        # Voice note Ogg/WAV decoding, attachment helpers, WAV encoding
-│   ├── memory.ts       # Persistent facts & adaptive server style profile
-│   ├── corpus.ts       # TF-IDF phrasing retrieval + style model
-│   ├── policy.ts       # Voice/chat prompts, turn-taking, barge-in & disambiguation rules
-│   ├── trainer.ts      # Local web UI for style training & evaluation
-│   └── amphion/        # Full-duplex 20 ms WebSocket bridge for AmphionLive-1.0
-├── speech/server.py    # Local Python HTTP speech server (faster-whisper + kokoro-onnx + luxtts)
-├── launcher/           # .NET 8 Windows tray app (Asa.csproj, Program.cs, asa.ico)
-├── tools/              # Style training, history backfill, meme captioning & voice ref scripts
-└── tests/              # 72 automated unit & integration tests
+```mermaid
+flowchart LR
+    D["Discord Voice & Chat"] --> B["Node.js Bot (src/index.ts)"]
+    B -->|Opus / PCM| S["Python Speech Server (Whisper + Kokoro / LuxTTS)"]
+    B -->|Chat / Vision| O["Ollama (qwen3 + gemma3:4b)"]
+    B -->|Search / Wiki| W["Live Search (Bing, GNews, Steam, Wiki)"]
+    B -->|Images / Memes| I["ComfyUI SDXL / SD-Turbo / Pollinations + Pillow"]
+    B -->|Style & Facts| M["Adaptive Corpus & Memory (data/)"]
 ```
+
+<details>
+<summary><strong>Project layout</strong></summary>
+
+```text
+├── assets/                   # Logo & README assets
+├── unraid/                   # Native Unraid DockerMan template (my-asa-local-ai.xml)
+├── discord-local-ai/
+│   ├── src/
+│   │   ├── index.ts          # Discord client, slash commands, voice call & @mention orchestrator
+│   │   ├── start.ts          # Cross-platform launcher (Ollama, speech server, auto hardware tier)
+│   │   ├── hardware.ts       # GPU VRAM & RAM tier detection for OLLAMA_MODEL=auto
+│   │   ├── local.ts          # Ollama streaming chat, vision routing, dynamic /model switching
+│   │   ├── comfy.ts          # ComfyUI SDXL, SD-Turbo, Pollinations & meme caption pipeline
+│   │   ├── search.ts         # Multi-source live web search + wiki page text extraction
+│   │   ├── media.ts          # Voice note Ogg/WAV decoding & attachment helpers
+│   │   ├── memory.ts         # Persistent facts, emoji rate & server style profile
+│   │   ├── corpus.ts         # TF-IDF phrasing retrieval + style model
+│   │   ├── policy.ts         # Prompts, turn-taking, barge-in & disambiguation rules
+│   │   ├── trainer.ts        # Local web UI for style training & evaluation
+│   │   └── amphion/          # Full-duplex 20 ms WebSocket bridge for AmphionLive-1.0
+│   ├── speech/server.py      # Local Python HTTP server (faster-whisper + kokoro-onnx + luxtts)
+│   ├── launcher/             # .NET 8 Windows tray app (Asa.csproj, Program.cs, asa.ico)
+│   ├── tools/                # Style training, backfill, meme captioning & voice ref scripts
+│   ├── Dockerfile            # Single-container Linux image (:cpu & :latest)
+│   └── tests/                # 72 automated unit & integration tests
+├── docker-compose.yml        # Multi-service Docker Compose setup
+├── Start Asa.cmd             # Windows direct launcher
+├── Train Asa.cmd             # Launch local style trainer UI
+└── UNRAID.md                 # Unraid Docker GUI setup guide
+```
+
+</details>
 
 ---
 
-## Quick Start (Windows)
+## Commands
 
-1. **Prerequisites:** Node.js 24 LTS, Python 3.11 (64-bit), [Ollama](https://ollama.com/download/windows), and optionally `.NET 8 SDK` (to build `Asa.exe`) and [ComfyUI](https://github.com/comfyanonymous/ComfyUI) (for `/imagine`).
-2. **Install & configure:**
+| Command | Description |
+|---|---|
+| `/join` | Join your voice channel and start listening & speaking |
+| `/leave` | Disconnect from voice and clear call memory |
+| `/ask` | Ask Asa to speak an answer in the voice channel |
+| `/imagine` | Generate an image or restyle an attached photo |
+| `/model` | View installed Ollama models or switch models live without restarting |
+| `/voice` | Switch TTS voice (`asa`, `mina`, `af_heart`, `af_bella`, `af_sarah`, `am_adam`, `am_michael`) |
+| `/mode` | Set voice talkativeness (`active`, `social`, `name`) |
+| `/memory` | View, add, forget, or clear persistent cross-session memories |
+| `/style` | Inspect, scan channel history, feed samples, or toggle style mirroring |
+| `/status` | Show voice connection state, active voice/mode, and reply latency |
+
+---
+
+## Auto Hardware Scaling
+
+Set `OLLAMA_MODEL=auto` and `WHISPER_MODEL=auto` to let Asa pick the right models for whatever machine she runs on:
+
+| Tier | Detected Hardware | LLM | Whisper STT |
+|---|---|---|---|
+| **High GPU** | ≥ 12 GB VRAM *(e.g. RX 7900 GRE / RTX 4080)* | `qwen3:8b` | `base.en` |
+| **Mid GPU** | 6–11 GB VRAM *(e.g. RTX 3060 / 4060)* | `qwen3:4b-instruct` | `base.en` |
+| **CPU (≥16 GB RAM)** | CPU-only server *(e.g. Unraid Ryzen 5 3600)* | `qwen3:4b-instruct` | `tiny.en` |
+| **CPU (<16 GB RAM)** | Low-RAM mini-PC / VPS | `qwen3:1.7b` | `tiny.en` |
+
+---
+
+## Quick Start
+
+<details open>
+<summary><strong>Option 1 — Unraid (Native Docker GUI, 1-line template install)</strong></summary>
+
+1. In the Unraid terminal, install the template:
+   ```bash
+   mkdir -p /boot/config/plugins/dockerMan/templates-user
+   curl -fsSL https://raw.githubusercontent.com/lopezey/asa-local-ai/main/unraid/my-asa-local-ai.xml -o /boot/config/plugins/dockerMan/templates-user/my-asa-local-ai.xml
+   ```
+2. In Unraid **Docker → Add Container**, pick **`Asa-Local-AI`**, paste your `DISCORD_TOKEN` and `DISCORD_GUILD_ID`, and click **Apply**.
+   - Uses `ghcr.io/lopezey/asa-local-ai:cpu` (~2 GB smaller for CPU-only Unraid) or `:latest` for GPU passthrough.
+   - Full walkthrough in [UNRAID.md](UNRAID.md).
+
+</details>
+
+<details>
+<summary><strong>Option 2 — Windows (Desktop &amp; Gaming PC)</strong></summary>
+
+1. Install **Node.js 24 LTS**, **Python 3.11 (64-bit)**, **Ollama**, and optionally **.NET 8 SDK** & **ComfyUI**.
+2. Run setup and add your `DISCORD_TOKEN` + `DISCORD_GUILD_ID` to `discord-local-ai/.env`:
    ```powershell
    cd discord-local-ai
    .\setup-windows.cmd
    ```
-   Copy `.env.example` to `.env` (created automatically by setup) and add your `DISCORD_TOKEN` and `DISCORD_GUILD_ID`.
-3. **Run:**
-   - Double-click **`Start Asa.cmd`**, **or** build the single-app tray launcher:
-     ```powershell
-     dotnet publish discord-local-ai\launcher\Asa.csproj -c Release -r win-x64 -o .
-     ```
-     and run **`Asa.exe`**.
+3. Double-click **`Start Asa.cmd`**, or build the single-app Windows tray launcher:
+   ```powershell
+   dotnet publish discord-local-ai\launcher\Asa.csproj -c Release -r win-x64 -o .
+   ```
+   and run **`Asa.exe`**. See [discord-local-ai/README.md](discord-local-ai/README.md) for all `.env` options.
 
-See [discord-local-ai/README.md](discord-local-ai/README.md) for full configuration options and [discord-local-ai/AMPHION.md](discord-local-ai/AMPHION.md) for full-duplex AmphionLive setup.
+</details>
 
-## Quick Start (Unraid / Docker)
+<details>
+<summary><strong>Option 3 — Docker Compose</strong></summary>
 
-- **Native Unraid Docker GUI:** See [UNRAID.md](UNRAID.md) for the 1-line template install (`unraid/my-asa-local-ai.xml`) using `ghcr.io/lopezey/asa-local-ai:cpu` (slim CPU-only image) or `:latest` (with GPU libraries) and automatic hardware-tier model selection (`OLLAMA_MODEL=auto`, `WHISPER_MODEL=auto`).
-- **Docker Compose:**
-  ```bash
-  cp discord-local-ai/.env.example discord-local-ai/.env   # set DISCORD_TOKEN & DISCORD_GUILD_ID
-  docker compose up -d --build
-  ```
+```bash
+cp discord-local-ai/.env.example discord-local-ai/.env   # set DISCORD_TOKEN & DISCORD_GUILD_ID
+docker compose up -d --build
+```
+
+</details>
 
 ---
 
@@ -76,6 +166,6 @@ See [discord-local-ai/README.md](discord-local-ai/README.md) for full configurat
 
 ```powershell
 cd discord-local-ai
-npm run check   # TypeScript typecheck
+npm run check   # TypeScript typecheck (tsc --noEmit)
 npm test        # 72 unit & integration tests
 ```
