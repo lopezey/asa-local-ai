@@ -59,6 +59,15 @@ discord-local-ai/
 
 See [discord-local-ai/README.md](discord-local-ai/README.md) for full configuration options and [discord-local-ai/AMPHION.md](discord-local-ai/AMPHION.md) for full-duplex AmphionLive setup.
 
+## Quick Start (Unraid / Docker)
+
+- **Native Unraid Docker GUI:** See [UNRAID.md](UNRAID.md) for the 1-line template install (`unraid/my-asa-local-ai.xml`) using the pre-built public image `ghcr.io/lopezey/asa-local-ai:latest` with automatic hardware-tier model selection (`OLLAMA_MODEL=auto`, `WHISPER_MODEL=auto`).
+- **Docker Compose:**
+  ```bash
+  cp discord-local-ai/.env.example discord-local-ai/.env   # set DISCORD_TOKEN & DISCORD_GUILD_ID
+  docker compose up -d --build
+  ```
+
 ---
 
 ## Verification
