@@ -312,7 +312,7 @@ export function formatSearchContext(results: SearchResult[], now = new Date()): 
   return (
     `\nLive web search results. Today is ${now.toISOString().slice(0, 10)}. Use these current facts naturally in your own casual voice, ` +
     "Dated results are newest first and the newest one wins. Anything dated or scheduled before today has already happened or already come out. " +
-    "Only include a link if they asked for a link/source, and never dump raw markdown lists for simple facts. " +
+    "Only include a link if they asked for a link/source, and never dump raw markdown lists for simple facts. Spell character and proper names as written in the results. " +
     "If these results don't actually answer the question, say you couldn't find anything on it instead of guessing:\n" +
     lines
   );
