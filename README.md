@@ -1,5 +1,5 @@
 <div align="center">
-  <img src="assets/asa-logo.png" alt="Asa Plushie Logo" width="160" />
+  <img src="assets/asa-plushie.png" alt="Asa Plushie Logo" width="160" />
 
   <h1>Asa — Local Multimodal Discord AI</h1>
   <p><strong>Real-time voice calls, @mention &amp; DM chat, vision, live web search, image/meme generation, voice cloning, and adaptive group-style learning — running locally on Windows or Unraid.</strong></p>
