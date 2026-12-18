@@ -51,6 +51,8 @@ test("@mention and DM chat helpers clean tags and clamp Discord message length",
   assert.equal(stripBotMention("hey <@!123456789012345678>","123456789012345678"),"hey");
   assert.equal(stripBotMention("<@123456789012345678>","123456789012345678"),"");
   assert.equal(cleanChatReply("yo what up 🥀"),"yo what up 🥀");
+  assert.equal(cleanChatReply("*sips coffee*\nviper. always has that edge."),"viper. always has that edge.");
+  assert.equal(cleanChatReply("grabs a mug and sips from it\nviper. always has that edge."),"viper. always has that edge.");
   const long="Sentence one is here. ".repeat(110);
   const clamped=cleanChatReply(long);
   assert.ok(clamped.length<=1950);

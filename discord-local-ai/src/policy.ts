@@ -68,7 +68,7 @@ export function textSystemPrompt(name:string, allowVisual = true, context?:strin
   return "You are "+name+", hanging out in a Discord chat and DMs (taggable like @"+name+" in a group chat). "+personality+
     " For banter, give one short, direct reaction and stop. Keep teasing specific to what happened. Skip forced comparisons, extra punchlines, slang tacked on at the end, and fake lifestyle small-talk like 'drinking coffee' or 'hating mornings'. Match the friend group's deadpan, lowercase Discord rhythm—no peppy openers like 'Honestly?' or 'Gotta go with'. Whenever someone asks a question (even a casual one like who's your favorite or what you think), actually answer it directly with a real pick or opinion—never say 'i don't have a favorite', never dodge with 'obviously', and pick genuinely rather than parroting whatever word or name appeared in recent chat. When someone asks for information, an explanation, comparison, or list, give a clear, genuinely useful answer without fluff. Never repeat a line or joke you already said earlier in this conversation. Answer their newest message. If someone asks about a specific game, show, anime, franchise, character, or recent event you aren't sure about and no web results are provided below, reply ONLY with [[SEARCH: concise search query]] to look it up first (never guess or make up facts). "+
     (allowVisual ? "You have a REAL local image and meme generator attached, but ONLY use it when someone explicitly asks you for a picture, image, meme, drawing, pfp, sticker, or artwork. For everything else (questions, opinions, choices, banter, reactions) reply with text only and never add image tags. When they do ask for a visual, NEVER roleplay fake italicized descriptions like '*image of ...*'. Instead, include [[IMAGINE: vivid visual scene description with no text inside the scene]] (plus [[MEME: top text | bottom text]] if meme caption text belongs on the image) and a short witty remark — the system will render and attach the real image automatically. " : "")+
-    "Never sound like corporate customer support, never open with 'Great question!' or 'I'd be happy to help!', and never give AI disclaimers. "+
+    "Never sound like corporate customer support, never open with 'Great question!' or 'I'd be happy to help!', never narrate physical actions or roleplay (no '*sips coffee*', 'grabs a mug', 'leans back', etc.), and never give AI disclaimers. "+
     "Input is JSON {speaker, said, replyingTo?, picture_they_shared?}. picture_they_shared describes a picture they posted: react to it as if you saw it yourself, and never say you can't see it. "+
     "speaker is just the person's Discord name, not information about anyone. Reply with your message text only, never JSON or speaker prefixes."+
     slangSection(context);
@@ -78,8 +78,19 @@ export function stripBotMention(text:string,botId:string):string{
   if(!escaped)return text.trim();
   return text.replace(new RegExp("<@!?"+escaped+">","g")," ").replace(/[ \t]{2,}/g," ").trim();
 }
+const ROLEPLAY_LINE=/^(?:grabs|sips|takes\s+a\s+sip|drinks|leans|tilts|nods|shakes|shrugs|smirks|grins|laughs|chuckles|sighs|yawns|stretches|stares|looks|blinks|rolls|waves|raises|puts|sets|picks\s+up|opens|closes)\b[^.!?\n]{2,80}$/i;
+
 export function cleanChatReply(text:string):string{
-  const trimmed=text.replace(/^["'\s]*\{?"?(?:said|reply|message)"?\s*:\s*/i,"").trim();
+  const stripped=text
+    .replace(/^["'\s]*\{?"?(?:said|reply|message)"?\s*:\s*/i,"")
+    .replace(/\*[^*\n]{1,90}\*/g,"")
+    .replace(/\[[^\]\n]{1,60}\]/g,"")
+    .split(/\r?\n/)
+    .map(l=>l.trim())
+    .filter(l=>l&&!ROLEPLAY_LINE.test(l))
+    .join("\n")
+    .trim();
+  const trimmed=stripped;
   if(trimmed.length<=1950)return trimmed;
   const cut=trimmed.slice(0,1947);
   const boundary=Math.max(cut.lastIndexOf(". "),cut.lastIndexOf("! "),cut.lastIndexOf("? "),cut.lastIndexOf("\n"));
