@@ -15,7 +15,7 @@ Set OLLAMA_MODEL=auto and WHISPER_MODEL=auto to automatically pick the best mode
   <Category>AI: Tools:</Category>
   <WebUI/>
   <TemplateURL>https://raw.githubusercontent.com/lopezey/asa-local-ai/main/unraid/my-asa-local-ai.xml</TemplateURL>
-  <Icon>https://raw.githubusercontent.com/lopezey/asa-local-ai/main/discord-local-ai/launcher/asa-icon.png</Icon>
+  <Icon>https://raw.githubusercontent.com/lopezey/asa-local-ai/main/assets/asa-plushie.png</Icon>
   <ExtraParams/>
   <PostArgs/>
   <CPUset/>
