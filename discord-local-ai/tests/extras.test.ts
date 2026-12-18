@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { computeWrapped, formatWrapped, monthPeriod, yearPeriod, dueRecaps } from "../src/wrapped.ts";
 import { pickRound, scoreRound, guessable, leaderboard } from "../src/whosaid.ts";
 import { parseIni, disksFromIni, parityFromIni, containerFromDocker, diffAlerts, newAlertMemory, asksAboutServer, describeSnapshot, type Snapshot } from "../src/butler.ts";
-import { parseLinks } from "../src/telegram.ts";
+import { parseLinks, pickAttachments } from "../src/telegram.ts";
 import type { CorpusEntry } from "../src/corpus.ts";
 
 const day = (y: number, m: number, d: number, h = 15) => new Date(y, m - 1, d, h).getTime();
@@ -138,4 +138,16 @@ test("butler only steps in for questions about the server", () => {
 test("telegram links pair telegram ids with discord ids", () => {
   const links = parseLinks("123456789:222222222222222222, bad, 42:1");
   assert.deepEqual([...links.entries()], [[123456789, "222222222222222222"]]);
+});
+
+test("telegram picks voice notes and the biggest picture that fits", () => {
+  const chat = { id: 1, type: "private" };
+  assert.deepEqual(pickAttachments({ chat, voice: { file_id: "v", file_size: 20_000 } }), { voiceId: "v", photoId: undefined });
+  assert.deepEqual(
+    pickAttachments({ chat, photo: [{ file_id: "small", width: 90, height: 90 }, { file_id: "big", width: 1280, height: 960 }, { file_id: "huge", width: 4000, height: 3000, file_size: 30_000_000 }] }),
+    { voiceId: undefined, photoId: "big" }
+  );
+  assert.equal(pickAttachments({ chat, document: { file_id: "d", mime_type: "image/png" } }).photoId, "d");
+  assert.equal(pickAttachments({ chat, document: { file_id: "d", mime_type: "application/pdf" } }).photoId, undefined);
+  assert.equal(pickAttachments({ chat, audio: { file_id: "a", mime_type: "audio/mpeg" } }).voiceId, undefined, "mp3 can't be decoded");
 });

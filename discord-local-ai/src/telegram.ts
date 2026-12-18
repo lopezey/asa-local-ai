@@ -13,6 +13,31 @@ export interface TelegramIncoming {
   telegramUserId: number;
   discordUserId: string;
   text: string;
+  /** Download links for an attached voice note (Ogg Opus) or picture. They contain the bot token: never log or show them. */
+  voiceUrl?: string;
+  photoUrl?: string;
+}
+
+interface TgMessage {
+  chat: { id: number; type: string };
+  from?: { id: number };
+  text?: string;
+  caption?: string;
+  voice?: { file_id: string; file_size?: number };
+  audio?: { file_id: string; mime_type?: string; file_size?: number };
+  photo?: { file_id: string; width: number; height: number; file_size?: number }[];
+  document?: { file_id: string; mime_type?: string; file_size?: number };
+}
+
+const MAX_FILE_BYTES = 10_000_000;
+
+/** The attachment Asa can use: a voice note (or Ogg audio file) and/or a picture (largest size up to 10 MB). */
+export function pickAttachments(m: TgMessage): { voiceId?: string; photoId?: string } {
+  const fits = (f?: { file_size?: number }) => !!f && (f.file_size ?? 0) <= MAX_FILE_BYTES;
+  const voice = fits(m.voice) ? m.voice : fits(m.audio) && /ogg|opus/i.test(m.audio!.mime_type || "") ? m.audio : undefined;
+  const photo = [...(m.photo || [])].filter(fits).sort((a, b) => b.width * b.height - a.width * a.height)[0];
+  const doc = fits(m.document) && /^image\//i.test(m.document!.mime_type || "") ? m.document : undefined;
+  return { voiceId: voice?.file_id, photoId: photo?.file_id || doc?.file_id };
 }
 
 export interface TelegramReply {
@@ -34,11 +59,13 @@ export class TelegramBridge {
   private offset = 0;
   private stopped = false;
   private readonly api: string;
+  private readonly files: string;
   private readonly links: Map<number, string>;
   private readonly onMessage: (m: TelegramIncoming) => Promise<TelegramReply>;
 
   constructor(token: string, links: Map<number, string>, onMessage: (m: TelegramIncoming) => Promise<TelegramReply>) {
     this.api = `https://api.telegram.org/bot${token}`;
+    this.files = `https://api.telegram.org/file/bot${token}`;
     this.links = links;
     this.onMessage = onMessage;
   }
@@ -63,7 +90,7 @@ export class TelegramBridge {
     console.log(`Telegram bridge on as @${me.username} (${this.links.size} linked account(s)).`);
     while (!this.stopped) {
       try {
-        const updates = await this.call<{ update_id: number; message?: { chat: { id: number; type: string }; from?: { id: number }; text?: string; caption?: string } }[]>(
+        const updates = await this.call<{ update_id: number; message?: TgMessage }[]>(
           "getUpdates",
           { offset: this.offset, timeout: 50, allowed_updates: ["message"] },
           AbortSignal.timeout(65000)
@@ -79,10 +106,16 @@ export class TelegramBridge {
     }
   }
 
-  private async handle(msg: { chat: { id: number; type: string }; from?: { id: number }; text?: string; caption?: string }): Promise<void> {
+  private async fileUrl(fileId: string): Promise<string | undefined> {
+    const f = await this.call<{ file_path?: string }>("getFile", { file_id: fileId }).catch(() => null);
+    return f?.file_path ? `${this.files}/${f.file_path}` : undefined;
+  }
+
+  private async handle(msg: TgMessage): Promise<void> {
     const from = msg.from?.id;
     const text = (msg.text || msg.caption || "").trim();
-    if (!from || msg.chat.type !== "private" || !text) return;
+    const att = pickAttachments(msg);
+    if (!from || msg.chat.type !== "private" || (!text && !att.voiceId && !att.photoId)) return;
     const discordUserId = this.links.get(from);
     if (!discordUserId) {
       await this.call("sendMessage", {
@@ -98,7 +131,9 @@ export class TelegramBridge {
     const typing = setInterval(() => void this.call("sendChatAction", { chat_id: msg.chat.id, action: "typing" }).catch(() => {}), 4500);
     void this.call("sendChatAction", { chat_id: msg.chat.id, action: "typing" }).catch(() => {});
     try {
-      const reply = await this.onMessage({ chatId: msg.chat.id, telegramUserId: from, discordUserId, text });
+      const voiceUrl = att.voiceId ? await this.fileUrl(att.voiceId) : undefined;
+      const photoUrl = att.photoId ? await this.fileUrl(att.photoId) : undefined;
+      const reply = await this.onMessage({ chatId: msg.chat.id, telegramUserId: from, discordUserId, text, voiceUrl, photoUrl });
       if (reply.image) {
         const form = new FormData();
         form.set("chat_id", String(msg.chat.id));

@@ -10,7 +10,7 @@
     <img src="https://img.shields.io/badge/Python-3.11-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python 3.11" />
     <img src="https://img.shields.io/badge/.NET-8_Tray_App-512BD4?style=flat-square&logo=dotnet&logoColor=white" alt=".NET 8" />
     <img src="https://img.shields.io/badge/Docker-GHCR_CPU_%26_GPU-2496ED?style=flat-square&logo=docker&logoColor=white" alt="Docker" />
-    <img src="https://img.shields.io/badge/Tests-85_Passing-2ea44f?style=flat-square" alt="85 Tests Passing" />
+    <img src="https://img.shields.io/badge/Tests-86_Passing-2ea44f?style=flat-square" alt="86 Tests Passing" />
   </p>
 
   <p>
@@ -38,8 +38,8 @@
 | **Group Style Learning** | Auto-scans channel history into a TF-IDF phrasing corpus (`corpus.jsonl`) and style profile (`store.json`) to mirror your server's cadence, slang, and emoji rate. |
 | **Asa Wrapped** | `/wrapped` recaps any month or year from the saved chat: top yappers, signature words, top reactions, the most-reacted message and roast awards. Posts itself on the 1st of each month (and a yearly one on January 1st) when `WRAPPED_CHANNEL_ID` is set. |
 | **Who Said It?** | `/whosaid` quotes a real line from a public channel; people guess the author with buttons. 2 points for the first right guess, 1 after, with a saved leaderboard. |
-| **Server Butler** | On Unraid she watches disks (temperature, space, errors), parity checks and Docker containers, and messages you when something changes. Ask her "is plex down?" or "what's eating my ram?", or run `/server`. Read-only. |
-| **Telegram** | Text her from your phone with the same memory and personality; the conversation is shared with your Discord DMs. Only linked accounts get answers. |
+| **Server Butler** | On Unraid she watches disks (temperature, space, errors), parity checks and Docker containers, and DMs you (only you) when something changes. Ask her "is plex down?" or "what's eating my ram?", or run `/server`. Read-only. |
+| **Telegram** | Text her from your phone, including voice notes and pictures, with the same memory and personality; the conversation is shared with your Discord DMs. Only linked accounts get answers. |
 | **Native Windows Tray App** | C# / .NET 8 launcher ([`launcher/`](discord-local-ai/launcher)) using a Windows Job Object so Task Manager groups all child processes under **Asa** and exits cleanly together. |
 
 ---
@@ -84,7 +84,7 @@ flowchart LR
 │   ├── launcher/             # .NET 8 Windows tray app (Asa.csproj, Program.cs, asa.ico)
 │   ├── tools/                # Style training, backfill, meme captioning & voice ref scripts
 │   ├── Dockerfile            # Single-container Linux image (:cpu & :latest)
-│   └── tests/                # 85 automated unit & integration tests
+│   └── tests/                # 86 automated unit & integration tests
 ├── docker-compose.yml        # Multi-service Docker Compose setup
 ├── Start Asa.cmd             # Windows direct launcher
 ├── Train Asa.cmd             # Launch local style trainer UI

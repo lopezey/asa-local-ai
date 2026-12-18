@@ -33,8 +33,7 @@ All optional. Set them in Asa's **Edit** screen. If you installed her before the
 | `WRAPPED_CHANNEL_ID` | Variable | Channel for the automatic monthly recap (right-click a channel → Copy Channel ID). `/wrapped` works without it. |
 | `/var/local/emhttp` → `/host/emhttp` | Path, **read only** | Lets her read disk temperatures, space, errors and parity checks. |
 | `/var/run/docker.sock` → `/var/run/docker.sock` | Path, **read only** | Lets her see container status and memory. She only sends read (GET) requests, but Docker's socket is powerful: anyone who controls the container could control Docker, so only add it if you're fine with that. |
-| `BUTLER_CHANNEL_ID` | Variable | Channel for server alerts. Leave empty to get them as DMs. |
-| `BUTLER_USER_IDS` | Variable | Discord user ids (comma separated) who may ask about the server and get alert DMs. Defaults to the Discord server's owner. |
+| `BUTLER_USER_IDS` | Variable | Discord user ids (comma separated) who get server alerts and may ask about the server. Defaults to the Discord server's owner. Alerts always come as DMs, never in a channel. |
 | `TELEGRAM_BOT_TOKEN` | Variable, masked | Create a bot with [@BotFather](https://t.me/BotFather) on Telegram and paste its token. |
 | `TELEGRAM_LINKS` | Variable | `telegram_id:discord_id` pairs, comma separated. Message the bot once and it replies with your Telegram id. |
 

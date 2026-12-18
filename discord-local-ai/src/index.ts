@@ -1130,12 +1130,8 @@ function startButler(guild:Guild){
     const alerts=diffAlerts(lastSnapshot,snap,butler,memory);
     lastSnapshot=snap;
     if(!alerts.length)return;
+    // Alerts are only useful to whoever runs the server, so they go to their DMs, never a channel.
     const text=`**${snap.serverName}**\n`+alerts.join("\n");
-    const channelId=process.env.BUTLER_CHANNEL_ID;
-    if(channelId){
-      const ch=await guild.channels.fetch(channelId).catch(()=>null);
-      if(ch?.isTextBased())return void await ch.send({content:text,allowedMentions:{parse:[]}});
-    }
     const ids=(process.env.BUTLER_USER_IDS||guild.ownerId).split(/[,\s]+/).filter(Boolean);
     for(const id of ids){
       const user=await client.users.fetch(id).catch(()=>null);
@@ -1157,17 +1153,36 @@ async function telegramReply(m:TelegramIncoming):Promise<TelegramReply>{
   // Same thread as their Discord DMs, so a conversation carries over between the two.
   const dm=await (await client.users.fetch(m.discordUserId)).createDM();
   const key=dm.id;
-  const said=m.text.slice(0,700);
-  store.checkExplicitRemember(speaker,said);
-  if(asksForVisual(said)&&sexualImageRequest(said))return {text:REFUSE_LINE};
+  if(m.text&&asksForVisual(m.text)&&sexualImageRequest(m.text))return {text:REFUSE_LINE};
   const run=chatChain.then(async():Promise<TelegramReply>=>{
+    // Voice notes become text and pictures become a description, the same way as on Discord.
+    let said=m.text;
+    if(m.voiceUrl){
+      const pcm=await decodeAudioUrlTo16kPcm(m.voiceUrl,"voice.ogg");
+      const transcript=pcm?await transcribe(pcm,AbortSignal.timeout(35000)).catch(()=>""):"";
+      if(transcript)said=said?`${said} (voice note: "${transcript}")`:transcript;
+      else if(!said&&!m.photoUrl)return {text:"couldn't make out that voice note, try again"};
+    }
+    const photo=m.photoUrl?await fetchImageAsBase64(m.photoUrl):null;
+    let picture:string|undefined;
+    if(photo){
+      picture=await describeImage(photo.base64,said||"What's going on in this image?",AbortSignal.timeout(45000)).catch(err=>{
+        console.error("Telegram image description failed:",(err as Error).message);return undefined;
+      });
+    }
+    if(!said)said=photo?"What's going on in this image?":"Hey!";
+    said=said.slice(0,700);
+    store.checkExplicitRemember(speaker,said);
+    if(asksForVisual(said)&&sexualImageRequest(said))return {text:REFUSE_LINE};
     const thread=chatThreads.get(key)?.messages||[];
-    const userTurn:Message={role:"user",content:JSON.stringify({speaker,said})};
-    const imagine=parseImagineIntent(said,false);
+    const userTurn:Message={role:"user",content:JSON.stringify({speaker,said,...(picture?{picture_they_shared:picture}:{})})};
+    const liveTurn:Message=photo&&!picture?{...userTurn,images:[photo.base64]}:userTurn;
+    const imagine=parseImagineIntent(said,!!photo);
     if(imagine){
+      const src=imagine.mode==="reimagine"?photo:null;
       const plan=await planVisualRequest(said,imagine.isMeme,undefined,conversationContext(thread,name));
       try{
-        const png=await generateComfyImage({prompt:plan.scene,memeTop:plan.memeTop,memeBottom:plan.memeBottom});
+        const png=await generateComfyImage({prompt:src?imagine.prompt:plan.scene,sourceImage:src?.buffer,memeTop:plan.memeTop,memeBottom:plan.memeBottom});
         chatThreads.set(key,{updated:Date.now(),messages:[...thread,userTurn,{role:"assistant" as const,content:`[sent a picture: ${plan.scene}]`}].slice(-16)});
         return {image:png};
       }catch(err){
@@ -1183,11 +1198,11 @@ async function telegramReply(m:TelegramIncoming):Promise<TelegramReply>{
     const group=learnStyle?corpus.styleModel():undefined;
     const style=(group?(group.prompt()||store.stylePromptSection("text",false)):"")+store.emojiPromptHint();
     let sys=textSystemPrompt(name,false,said)+store.memoryPromptSection(name)+examples.section+formatSearchContext(searchResults)+serverInfo+style+TELEGRAM_NOTE;
-    let raw=await chatReply([{role:"system",content:sys},...thread,userTurn],AbortSignal.timeout(chatTimeoutMs));
+    let raw=await chatReply([{role:"system",content:sys},...thread,liveTurn],AbortSignal.timeout(chatTimeoutMs));
     const searchReq=raw.match(/^\s*\[\[\s*SEARCH\s*:\s*([^\]]+?)\s*\]\]\s*$/i);
     if(searchReq&&process.env.WEB_SEARCH!=="false"){
       sys+=formatSearchContext(await webSearch(searchReq[1].trim()))+NO_MORE_SEARCH;
-      raw=await chatReply([{role:"system",content:sys},...thread,userTurn],AbortSignal.timeout(chatTimeoutMs));
+      raw=await chatReply([{role:"system",content:sys},...thread,liveTurn],AbortSignal.timeout(chatTimeoutMs));
     }
     const out=cleanChatReply((extractEmbeddedImagine(raw)?.cleanReply??raw).replace(/\[\[\s*SEARCH\s*:[^\]]*\]\]/gi,"")).trim()||"lol";
     chatThreads.set(key,{updated:Date.now(),messages:[...thread,userTurn,{role:"assistant" as const,content:out}].slice(-16)});
