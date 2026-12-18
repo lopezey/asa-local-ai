@@ -36,9 +36,12 @@ export function wantsNews(text: string): boolean {
 }
 
 export function cleanSearchQuery(text: string): string {
+  const searchCmd = text.match(/\b(?:search(?:\s+for|\s+up)?|look\s+up|google|fact[- ]?check)\s+([^?!.\n]+)/i);
+  if (searchCmd) return searchCmd[1].trim().slice(0, 140);
+  const favMatch = text.match(/\b(?:who(?:'?s|s|\s+is)|what(?:'?s|s|\s+is)|which\s+is)\s+(?:ur|your)\s+(?:fav(?:orite)?|top|best)\s+([^?!.\n]+)/i);
+  if (favMatch) return favMatch[1].trim().slice(0, 140);
   return text
-    .replace(/^(?:hey|yo|bro|ok|okay)?\s*(?:can\s+you\s+|could\s+you\s+|please\s+)?(?:search(?:\s+for|\s+up)?|look\s+up|google|fact[- ]?check|tell\s+me)\s+/i, "")
-    .replace(/^(?:who(?:'?s|s|\s+is)|what(?:'?s|s|\s+is)|which\s+is)\s+(?:ur|your)\s+(?:fav(?:orite)?|top|best)\s+/i, "")
+    .replace(/^(?:hey|yo|bro|ok|okay)?\s*(?:can\s+you\s+|could\s+you\s+|please\s+)?(?:tell\s+me)\s+/i, "")
     .replace(/[?!.]+$/g, "")
     .trim()
     .slice(0, 140);

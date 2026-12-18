@@ -236,6 +236,19 @@ export class MemoryStore {
     return added;
   }
 
+  emojiRate(): number {
+    const s = this.data.style;
+    return s.textCount >= 5 ? s.emojiCount / s.textCount : 0.08;
+  }
+
+  emojiPromptHint(): string {
+    if (!this.data.styleEnabled || this.data.style.textCount < 5) return "";
+    const pct = Math.round(this.emojiRate() * 100);
+    if (pct <= 10) return `\nEmoji habit: this server rarely uses emojis (~${pct}% of messages), so leave emojis off most replies.`;
+    if (pct <= 35) return `\nEmoji habit: this server uses emojis sparingly (~${pct}% of messages), never on every reply.`;
+    return `\nEmoji habit: this server uses emojis occasionally (~${pct}% of messages).`;
+  }
+
   topSlang(minCount = 3, limit = 14): string[] {
     return Object.entries(this.data.style.vocab)
       .filter(([, count]) => count >= minCount)

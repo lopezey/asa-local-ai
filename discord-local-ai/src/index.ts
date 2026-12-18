@@ -709,7 +709,7 @@ async function handleChatMessage(msg:DiscordMessage,chimeIn=false){
       const examples=learnStyle?corpus.examplesFor(said):{section:"",lines:[] as string[]};
       const group=learnStyle?corpus.styleModel():undefined;
       if(group)refreshPreferences();
-      const style=group?(group.prompt()||store.stylePromptSection("text",false)):"";
+      const style=(group?(group.prompt()||store.stylePromptSection("text",false)):"")+store.emojiPromptHint();
       const allowVisual=!chimeIn&&asksForVisual(said);
       const sys=textSystemPrompt(name,allowVisual,said+" "+(replyingTo?.said||""))+
         (isTestRun?"":store.memoryPromptSection(name))+examples.section+
@@ -731,6 +731,13 @@ async function handleChatMessage(msg:DiscordMessage,chimeIn=false){
       // The small chat model sometimes adds image tags to ordinary replies; only render when the user asked for a picture.
       const embedded=extracted&&allowVisual?extracted:null;
       let out=cleanChatReply(extracted?extracted.cleanReply||(embedded?"here u go":"lol"):rawReply);
+      // Match the server's learned emoji frequency instead of letting small models spam an emoji on every reply.
+      if(!isTestRun&&store.styleEnabled&&/\p{Extended_Pictographic}/u.test(out)&&!/emoji/i.test(said)){
+        if(Math.random()>Math.max(0.06,store.emojiRate())){
+          const noEmoji=out.replace(/[\p{Extended_Pictographic}\uFE0F\u200D]/gu,"").replace(/[ \t]{2,}/g," ").replace(/ +([,.!?])/g,"$1").trim();
+          if(noEmoji)out=noEmoji;
+        }
+      }
       // The model sometimes sends back a line it was shown: its own earlier reply, a style example,
       // or someone's message from the channel context ("yo mb pimp"), or leans on the same word again.
       // Ask once more for something new; if that's a copy too, say nothing rather than parrot.
