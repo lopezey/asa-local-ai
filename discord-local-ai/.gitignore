@@ -1,0 +1,11 @@
+.env
+.runtime/
+node_modules/
+.venv/
+speech/models/
+data/
+benchmarks/
+launcher/bin/
+launcher/obj/
+__pycache__/
+*.pyc

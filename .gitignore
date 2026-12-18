@@ -1,0 +1,26 @@
+# Secrets & local config
+.env
+*.env.local
+
+# Built executables & .NET artifacts
+Asa.exe
+Asa.pdb
+discord-local-ai/launcher/bin/
+discord-local-ai/launcher/obj/
+
+# Dependencies & virtual environments
+node_modules/
+.venv/
+.runtime/
+__pycache__/
+*.pyc
+
+# Local model weights, voice clones & personal server memory/style data
+discord-local-ai/speech/models/
+discord-local-ai/data/
+discord-local-ai/benchmarks/
+
+# Logs & OS artifacts
+*.log
+.DS_Store
+Thumbs.db

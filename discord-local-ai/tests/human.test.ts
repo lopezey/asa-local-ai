@@ -1,0 +1,115 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { splitIntoBursts, typingDelayMs, formatRecentChat, addressedToBot, shouldChimeIn, isSkip, silverMeaning, silverContext, textSystemPrompt } from "../src/policy.ts";
+
+test("only show image instructions on visual requests", () => {
+  assert.doesNotMatch(textSystemPrompt("Asa", false), /IMAGINE/);
+  assert.match(textSystemPrompt("Asa", true), /IMAGINE/);
+});
+
+test("rank banter is about the tagged player, including in a Discord reply", () => {
+  const question = "asa @Player is silver in deadlock will he ever make it out the trenches?";
+  assert.equal(silverMeaning(question), "rank");
+  assert.match(silverContext(question), /player's rank/);
+  assert.match(silverContext("will he ever make it out the trenches?", "@Player is silver"), /player's rank/);
+  for (const text of ["im stuck in silver", "he hit Silver 2", "you're still silver", "can we get out of silver"]) {
+    assert.equal(silverMeaning(text), "rank", text);
+  }
+});
+
+test("chat only supplies definitions for slang in the current exchange", () => {
+  const prior = process.env.SLANG;
+  try {
+    process.env.SLANG = "hb = homeboy; chopped = ugly";
+    assert.doesNotMatch(textSystemPrompt("Asa", false, "should i main silver"), /homeboy|ugly/);
+    const prompt = textSystemPrompt("Asa", false, "is my HB silver?");
+    assert.match(prompt, /homeboy/);
+    assert.doesNotMatch(prompt, /ugly/);
+  } finally {
+    if (prior === undefined) delete process.env.SLANG;
+    else process.env.SLANG = prior;
+  }
+});
+
+test("character cues override quoted context without forcing a reading on mixed or unrelated uses", () => {
+  for (const text of ["should I play Silver in deadlock", "i main silver", "Silver’s ult", "what's a good build for Silver"]) {
+    assert.equal(silverMeaning(text), "hero", text);
+    assert.match(silverContext(text, "im stuck in silver"), /character/);
+  }
+  assert.equal(silverMeaning("I main Silver in silver lobbies"), undefined);
+  assert.equal(silverMeaning("is silver good in deadlock?"), undefined);
+  assert.equal(silverContext("my car is silver"), "");
+  assert.equal(silverContext("they picked silver surfer"), "");
+  assert.equal(silverContext("can he get out of the trenches?"), "");
+});
+
+test("multi-line replies become separate short messages", () => {
+  assert.deepEqual(splitIntoBursts("ramen fr\n\nspicy ones only"), ["ramen fr", "spicy ones only"]);
+  assert.deepEqual(splitIntoBursts("lol yeah  \nwait what"), ["lol yeah", "wait what"]);
+  assert.deepEqual(splitIntoBursts("one line only"), ["one line only"]);
+  assert.deepEqual(splitIntoBursts("a\nb\nc\nd\ne"), ["a", "b", "c\nd\ne"], "at most 3 messages");
+});
+
+test("lists, code and long paragraphs stay in one message", () => {
+  const list = "top 3:\n1. ramen\n2. tacos\n3. pizza";
+  assert.deepEqual(splitIntoBursts(list), [list]);
+  const code = "try this:\n```js\nconsole.log(1)\n```";
+  assert.deepEqual(splitIntoBursts(code), [code]);
+  const long = "an api is like a menu at a restaurant, you order and the kitchen makes it. ".repeat(4).trim() + "\nso yeah";
+  assert.deepEqual(splitIntoBursts(long), [long]);
+});
+
+test("typing time grows with length, is capped, and counts time already spent thinking", () => {
+  assert.ok(typingDelayMs("ok", 0) >= 1000 && typingDelayMs("ok", 0) <= 1600);
+  assert.ok(typingDelayMs("x".repeat(60), 0) > typingDelayMs("ok", 0));
+  assert.equal(typingDelayMs("x".repeat(2000), 0), 5000);
+  assert.equal(typingDelayMs("ok", 9000), 0, "already took long enough");
+  assert.ok(typingDelayMs("second burst", 0, true) < typingDelayMs("second burst", 0));
+});
+
+test("recent chat lists the last few minutes oldest first, marking Asa's own lines", () => {
+  const now = Date.UTC(2026, 11, 17, 20, 0);
+  const text = formatRecentChat(
+    [
+      { author: "Tláloc", text: "anyone on deadlock", ts: now - 60_000, own: false },
+      { author: "Asa", text: "maybe later", ts: now - 50_000, own: true },
+      { author: "tel aviv 2026", text: "old news", ts: now - 30 * 60_000, own: false },
+      { author: "tel aviv 2026", text: "", ts: now - 40_000, own: false }
+    ],
+    now,
+    "Asa"
+  );
+  assert.equal(text, "\nWhat people said in this channel in the last few minutes, so you know what's going on. Read only: never quote or repeat these lines; write your own reply to the newest message to you:\nTláloc: anyone on deadlock\nAsa (you): maybe later");
+  assert.equal(formatRecentChat([], now, "Asa"), "");
+});
+
+test("a message is for Asa when it tags her, replies to her, or says her name", () => {
+  assert.equal(addressedToBot({ tagged: true, repliedToBot: false, text: "yo" }, "Asa"), true);
+  assert.equal(addressedToBot({ tagged: false, repliedToBot: true, text: "nah ur wrong" }, "Asa"), true);
+  assert.equal(addressedToBot({ tagged: false, repliedToBot: false, text: "asa what do you think" }, "Asa"), true);
+  assert.equal(addressedToBot({ tagged: false, repliedToBot: false, text: "going to my casa" }, "Asa"), false);
+  assert.equal(addressedToBot({ tagged: false, repliedToBot: false, text: "anyone on" }, "Asa"), false);
+});
+
+test("chiming in needs an active chat, a cooldown, and a real message", () => {
+  const base = { text: "who is hopping on deadlock tonight", replyToSomeoneElse: false, msSinceBotSpoke: 3_600_000, recentHumanMessages: 4, rate: 0.08 };
+  assert.equal(shouldChimeIn({ ...base, random: 0.01 }), true);
+  assert.equal(shouldChimeIn({ ...base, random: 0.99 }), false, "most of the time she stays quiet");
+  assert.equal(shouldChimeIn({ ...base, text: "lol", random: 0 }), false, "too short");
+  assert.equal(shouldChimeIn({ ...base, replyToSomeoneElse: true, random: 0 }), false, "private back-and-forth");
+  assert.equal(shouldChimeIn({ ...base, msSinceBotSpoke: 60_000, random: 0 }), false, "she spoke recently");
+  assert.equal(shouldChimeIn({ ...base, recentHumanMessages: 1, random: 0 }), false, "dead chat");
+  assert.equal(shouldChimeIn({ ...base, rate: 0, random: 0 }), false, "turned off");
+});
+
+test("questions to the group make chiming in more likely", () => {
+  const base = { replyToSomeoneElse: false, msSinceBotSpoke: 3_600_000, recentHumanMessages: 4, rate: 0.08, random: 0.15 };
+  assert.equal(shouldChimeIn({ ...base, text: "anyone know a good ramen place" }), true);
+  assert.equal(shouldChimeIn({ ...base, text: "i just got home from work" }), false);
+});
+
+test("a SKIP reply means she stays quiet", () => {
+  assert.equal(isSkip("SKIP"), true);
+  assert.equal(isSkip("  skip."), true);
+  assert.equal(isSkip("skipping class tomorrow lol"), false);
+});

@@ -1,0 +1,210 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Asa · Reply practice</title>
+<style>
+*{box-sizing:border-box}
+:root{color-scheme:dark;--bg:#121419;--card:#1c1f26;--line:#333741;--dim:#acb2bf;--ink:#f2f3f6;--mint:#a3f0d2}
+body{background:var(--bg);color:var(--ink);font:16px/1.48 "Segoe UI",system-ui,sans-serif;margin:0}
+main{width:min(1150px,93%);margin:0 auto}
+header,footer,.row{display:flex;align-items:center;gap:14px;justify-content:space-between;flex-wrap:wrap}
+header{padding:23px 0;border-bottom:1px solid var(--line);font-weight:600}
+.brand{display:flex;align-items:center;gap:12px;font-size:20px;letter-spacing:-.5px}
+.brand b{font-weight:400;color:var(--dim)}
+.logo{width:36px;color:var(--mint)}
+.small,footer{color:var(--dim);font-size:14px}
+h1{font-size:clamp(29px,3vw,40px);font-weight:630;letter-spacing:-1.4px;line-height:1.18;margin:0 0 9px}
+p{margin:0}
+.intro{margin:22px 0 24px}
+.intro p{color:var(--dim)}
+.columns{display:grid;grid-template-columns: minmax(270px,.7fr) 1.3fr;gap:32px;align-items:start}
+section{min-width:0}
+h2{font-size:14px;color:var(--dim);font-weight:600;margin:0 0 13px}
+#chat{background:var(--card);border:1px solid #2d3039;border-radius:16px;padding:24px}
+.turn{display:flex;align-items:flex-start;gap:14px;margin-bottom:20px}
+.turn:last-child{margin-bottom:0}
+.turn strong{font-size:14px;color:var(--color)}
+.turn i{width:34px;flex:none;height:34px;border-radius:50%;display:grid;place-items:center;background:color-mix(in srgb,var(--color) 14%,transparent);color:var(--color);font:600 15px system-ui;margin-top:4px}
+.turn p,.candidate span{white-space:pre-wrap;overflow-wrap:anywhere}
+.turn div{min-width:0}
+.turn p{margin-top:3px}
+button,textarea{font:inherit;color:inherit;border-radius:10px;border:1px solid var(--line);background:transparent}
+button{cursor:pointer;padding:10px 16px;font-weight:600;font-size:15px;transition:background .14s,border .14s}
+button:disabled{cursor:default;opacity:.48}
+button:hover:enabled{background:#272b33}
+:focus-visible{outline:3px solid #a4c7fa;outline-offset:3px}
+.chooser{margin-bottom:10px;gap:8px}
+.chooser h2{margin:0}
+#replies{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px}
+#replies .wait{grid-column:1/-1}
+#more{padding:8px 12px;color:var(--mint);font-size:14px}
+#pager{margin:12px 0;font-size:14px;gap:8px;color:var(--dim)}
+#pager button{padding:4px 10px}
+#pager .row{gap:8px}
+#pager [hidden]{display:none}
+#origin{font-size:13px;color:var(--dim);margin-top:15px}
+.candidate small{display:block;color:#bcb0fc;font-weight:600;font-size:12px;margin-bottom:3px}
+.candidate{display:flex;gap:10px;width:100%;align-items:center;text-align:left;padding:12px;background:var(--card);line-height:1.45;font-size:16px;font-weight:400;border-radius:13px;min-height:73px}
+.candidate i{font-style:normal;display:grid;place-items:center;width:26px;height:26px;flex:none;border-radius:7px;font-size:13px;border:1px solid #545965;color:var(--dim)}
+.candidate[aria-pressed=true],.candidate[aria-pressed=true]:hover:enabled{background:#203730;border-color:var(--mint);color:#e0fff1}
+.candidate[aria-pressed=true] i{color:#163129;background:var(--mint);border-color:var(--mint);font-weight:700}
+textarea{width:100%;padding:13px 16px;display:block;resize:vertical;min-height:56px;margin:13px 0 18px;font-size:15px}
+details{margin-top:18px;color:var(--dim);font-size:15px}
+summary{cursor:pointer;width:fit-content}
+summary:hover{color:var(--mint)}
+details textarea{color:var(--ink);margin-bottom:10px}
+#chat:empty{display:none}
+textarea::placeholder{color:var(--dim)}
+textarea:not(:placeholder-shown){border-color:var(--mint)}
+#save{background:var(--mint);color:#132a22;border-color:transparent;padding:11px 21px}
+#save:hover:enabled{background:#c4fbe7}
+#undo{border:0;padding:7px;color:var(--dim);font-weight:500}
+#message{font-size:14px;color:var(--mint);min-height:24px;margin:14px 0}
+#message.error{color:#ffb498}
+footer{margin-top:30px;padding:18px 0;border-top:1px solid var(--line);gap:6px}
+.wait{color:var(--dim);min-height:130px;display:flex;align-items:center;justify-content:center;gap:12px}
+.wait:before{content:"";width:16px;height:16px;border:2px solid #444955;border-top-color:var(--mint);border-radius:100%;animation:spin .9s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+@media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+@media(max-width:540px){#replies{grid-template-columns:1fr}}
+@media(max-width:840px){.columns{grid-template-columns:1fr;gap:20px}.intro{margin:22px 0}.brand{font-size:18px}header{padding:16px 0}.turn{margin-bottom:13px}#chat{padding:17px}.candidate{padding:13px 15px;min-height:56px}footer{margin-top:12px}}
+</style>
+</head>
+<body>
+<main>
+<header>
+<div class="brand"><svg viewBox="0 0 40 40" aria-hidden="true" class="logo"><path fill="currentColor" d="M5 6Q1 7 1 14V25Q1 32 9 32H11V38L21 32H31Q39 32 39 25V14Q39 6 31 6Z"/><g fill="#172a26"><rect x="11" y="14" width="5" height="10" rx="2.5"/><rect x="24" y="14" width="5" height="10" rx="2.5"/></g></svg> Asa <b>Reply practice</b></div>
+<div class="row"><span id="count" class="small">Loading…</span><button id="undo" disabled>↶ Undo last save</button></div>
+</header>
+<div class="intro"><h1>How would you reply?</h1>
+<p>Imagine a friend sent this to you. Highlight the replies you like or write your own.</p></div>
+<div class="columns">
+<section><h2 id="source">A message for you</h2><div id="chat"></div>
+<details id="compose">
+<summary>Try your own incoming message</summary>
+<textarea id="prompt" aria-label="Incoming message to practice" rows="2" maxlength="240" placeholder="What would a friend ask you?"></textarea>
+<button id="try" disabled>Get replies</button>
+</details><p id="origin"></p></section>
+<section><div class="row chooser"><h2>Asa’s possible replies</h2><button id="more" disabled>↻ More replies</button></div>
+<div id="replies"></div>
+<div class="row" id="pager"><span id="selection" aria-live="polite"></span><div id="pages" class="row" hidden>
+<button id="back" aria-label="Previous replies">←</button><span id="page"></span><button id="next" aria-label="Next replies">→</button>
+</div></div>
+<textarea aria-label="Write your own preferred reply" id="custom" placeholder="Or write a reply you’d prefer…" rows="2" maxlength="240" disabled></textarea>
+<div class="row"><button id="skip" disabled>Skip message</button><button id="save" disabled>Save &amp; next →</button></div>
+<div id="message" role="status" aria-live="polite"></div></section>
+</div>
+<footer><span>Local practice only. Nothing is sent to Discord.</span><span id="size"></span></footer>
+</main>
+<script>
+const el=id=>document.getElementById(id);
+const key=location.hash.slice(1)||sessionStorage.getItem("key");
+if(key)sessionStorage.setItem("key",key);
+history.replaceState(null,"","/");
+let count=0,round=null,selected=new Set(),busy=false,page=0,offsets=[0];
+function info(text,error=false){el("message").textContent=text;el("message").className=error?"error":""}
+function controls(){
+ el("save").disabled=busy||!round||(!selected.size&&!el("custom").value.trim())||selected.size===round.replies.length;
+ el("skip").disabled=busy;
+ el("more").disabled=busy||!round;
+ el("pages").hidden=!round||offsets.length<2;
+ el("back").disabled=busy||page===0;
+ el("next").disabled=busy||page>=offsets.length-1;
+ el("page").textContent="Set "+(page+1)+" of "+offsets.length;
+ el("selection").textContent=round?(selected.size?selected.size+" selected across all replies":"Pick any you like, or try more"):"";
+ el("try").disabled=busy||!el("prompt").value.trim();
+ el("prompt").disabled=busy;
+ el("undo").disabled=busy||!count;
+ el("custom").disabled=busy||!round;
+ el("count").textContent=count+" round"+(count===1?"":"s")+" saved";
+ document.querySelectorAll(".candidate").forEach((btn,i)=>{
+   btn.disabled=busy;
+   btn.setAttribute("aria-pressed",String(selected.has(offsets[page]+i)));
+   btn.firstChild.textContent=selected.has(offsets[page]+i)?"✓":String(i+1);
+ });
+}
+async function api(path,body={}){
+ const res=await fetch("/"+path,{method:"POST",headers:{"X-Practice-Key":key||"","Content-Type":"application/json"},body:JSON.stringify(body)});
+ const value=await res.json();
+ if(!res.ok)throw Error(value.error||"Open Train Asa again to start a private session.");
+ count=value.count;return value
+}
+function render(r){
+ el("chat").replaceChildren();el("replies").replaceChildren();
+ for(const t of r.chat){
+  const line=document.createElement("div"),avatar=document.createElement("i"),col=document.createElement("div"),name=document.createElement("strong"),text=document.createElement("p");
+  line.className="turn";line.style.setProperty("--color","#bcb0fc");
+  avatar.textContent=t.speaker[0];avatar.setAttribute("aria-hidden","true");
+  name.textContent=t.speaker;text.textContent=t.said;
+  col.append(name,text);line.append(avatar,col);el("chat").append(line);
+ }
+ r.replies.slice(offsets[page],offsets[page+1]).forEach((reply,index)=>{
+  const i=offsets[page]+index;
+  const b=document.createElement("button"),label=document.createElement("i"),body=document.createElement("span");
+  label.setAttribute("aria-hidden","true");b.className="candidate";if(i===r.chatDraft){
+    const tag=document.createElement("small");tag.textContent="Chat draft";body.append(tag);
+  }
+  body.append(document.createTextNode(reply));b.append(label,body);
+  b.onclick=()=>{if(selected.has(i))selected.delete(i);else selected.add(i);info(selected.size===r.replies.length?"Leave one reply unselected so Asa can compare them.":"");controls()};
+  el("replies").append(b)
+ });
+}
+async function run(action){
+ if(busy)return;
+ busy=true;controls();info("");
+ try{
+   if(action==="more"){
+     el("more").textContent="Generating…";
+     const data=await api("more",{id:round.id});
+     offsets.push(data.offset);
+     page=offsets.length-1;
+     round=data.round;render(round);
+     info("New replies for the same message. Your picks are still selected.");
+     return;
+   }
+   if(action==="undo"){await api("undo",{count});info("Last preference removed.");return}
+   if(action==="save"){
+     await api("save",{id:round.id,selected:[...selected],custom:el("custom").value});
+     info("Saved. Your preferences have been updated.");
+   }
+   if(action==="start")await api("status");
+   page=0;offsets=[0];round=null;selected.clear();el("custom").value="";controls();
+   el("chat").textContent="";el("replies").innerHTML='<div class="wait">Asa is trying a few replies…</div>';
+   el("skip").textContent="Skip message";
+   el("source").textContent="A message for you";
+   const data=await api("round",action==="try"?{prompt:el("prompt").value}:{});
+   if(!data.model)throw Error("Reopen Train Asa to load the updated trainer.");
+   el("origin").textContent="Generated locally by "+data.model+". "+(data.round.chatDraft===0?"Chat draft uses regular chat settings without live context. Other options explore different reactions.":"These options explore different reactions.");
+   el("source").textContent=data.manual?"Your practice prompt":"From your chat history";
+   if(action==="try"){el("compose").open=false;el("prompt").value=""}
+   round=data.round;render(round);
+   el("size").textContent=data.prompts.toLocaleString()+" practice prompts · "+data.trained.toLocaleString()+" style samples";
+   if(action!=="start")el("replies").firstChild.focus({preventScroll:true});
+ }catch(e){
+   info(e.message==="Failed to fetch"?"Trainer disconnected. Open Train Asa again.":e.message,true);
+   if(!round){el("replies").replaceChildren();el("skip").textContent="Try another message";el("compose").open=true}
+ }finally{busy=false;el("more").textContent="↻ More replies";controls()}
+}
+el("more").onclick=()=>run("more");
+function move(delta){
+ if(busy||!round||page+delta<0||page+delta>=offsets.length)return;
+ page+=delta;render(round);controls();info("");
+}
+el("back").onclick=()=>move(-1);
+el("next").onclick=()=>move(1);
+el("custom").oninput=controls;
+el("prompt").oninput=controls;
+el("try").onclick=()=>run("try");
+el("save").onclick=()=>run("save");
+el("skip").onclick=()=>run("skip");
+el("undo").onclick=()=>run("undo");
+document.addEventListener("keydown",e=>{
+ if(busy||e.target.tagName==="TEXTAREA"||e.ctrlKey||e.altKey||e.metaKey||e.repeat)return;
+ if(/^[1-6]$/.test(e.key))el("replies").children[Number(e.key)-1]?.click()
+});
+run("start");
+</script>
+</body>
+</html>

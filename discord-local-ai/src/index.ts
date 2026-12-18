@@ -1,0 +1,899 @@
+import { Client, GatewayIntentBits, Partials, Events, SlashCommandBuilder, ChannelType,
+  AttachmentBuilder, MessageFlags, type VoiceBasedChannel, type ChatInputCommandInteraction,
+  type VoiceState, type Message as DiscordMessage } from "discord.js";
+import { joinVoiceChannel, entersState, VoiceConnectionStatus, createAudioPlayer,
+  createAudioResource, AudioPlayerStatus, StreamType, EndBehaviorType,
+  type VoiceConnection } from "@discordjs/voice";
+import prism from "prism-media";
+import { Readable } from "node:stream";
+import { setTimeout as delay } from "node:timers/promises";
+import { createServer } from "node:net";
+import { createHash } from "node:crypto";
+import { downsample, upsample, rms } from "./audio.ts";
+import { health, transcribe, synthesize, generate, chatReply, warmModel, describeImage, type Message } from "./local.ts";
+import { shouldReply, cleanSpeech, cleanChatReply, stripBotMention, silenceMs, settleMs,
+  addressedToBot, splitIntoBursts, typingDelayMs, formatRecentChat, shouldChimeIn, isSkip,
+  spokenText, systemPrompt, textSystemPrompt, silverContext, type Mode, type Utterance } from "./policy.ts";
+import { audioReady, watchConnection } from "./connection.ts";
+import { AmphionCall } from "./amphion/call.ts";
+import { allowed, bridgeConfig } from "./amphion/config.ts";
+import { store, maybeExtractMemoryFact } from "./memory.ts";
+import { Preferences, casualTurn, styleScore } from "./style.ts";
+import { corpus, backfillChannel, stripCopiedLines, allLinesCopied, overusedWords, reusedWords, emojiKey, type FetchableChannel } from "./corpus.ts";
+import { needsWebSearch, webSearch, formatSearchContext, fetchImageAsBase64,
+  isImageAttachment, isAudioAttachment, wantsVoiceNoteReply, pcm24kToWav,
+  decodeAudioUrlTo16kPcm } from "./media.ts";
+import { parseImagineIntent, generateComfyImage, planVisualRequest, extractEmbeddedImagine, asksForVisual, conversationContext } from "./comfy.ts";
+
+const token=process.env.DISCORD_TOKEN, guildId=process.env.DISCORD_GUILD_ID;
+if(!token||!guildId){
+  console.error("Set DISCORD_TOKEN and DISCORD_GUILD_ID in .env before starting the bot.");
+  process.exit(1);
+}
+const name=process.env.BOT_NAME||"Asa";
+const isTestRun=guildId==="test";
+const preferences=new Preferences();
+function refreshPreferences(){
+  try { preferences.refresh() } catch { console.warn("Could not reload chat preferences. Keeping the previous model.") }
+}
+const messageContentEnabled=process.env.MESSAGE_CONTENT_INTENT==="true";
+const backend=process.env.VOICE_BACKEND||"local";
+if(!["local","amphion"].includes(backend))throw Error("Unknown VOICE_BACKEND");
+const bridge=backend==="amphion"?bridgeConfig():undefined;
+// The shortcut and npm start can both launch this file. Only one Discord
+// client should process interactions for this bot on the same PC.
+if(process.platform==="win32"){
+  const lock=createServer(socket=>socket.destroy());
+  const botId=createHash("sha256").update(token).digest("hex").slice(0,24);
+  lock.on("error",(err:NodeJS.ErrnoException)=>{
+    console.error(err.code==="EADDRINUSE"?"This bot is already running. Close this extra window.":"Could not reserve the bot launcher.");
+    process.exit(1);
+  });
+  await new Promise<void>(resolve=>lock.listen("\\\\.\\pipe\\discord-local-ai-"+botId,resolve));
+  lock.unref();
+}
+const defaultMode:Mode=["active","name","social"].includes(process.env.MODE||"")?process.env.MODE as Mode:"social";
+const client=new Client({
+  intents:[
+    GatewayIntentBits.Guilds,
+    GatewayIntentBits.GuildVoiceStates,
+    GatewayIntentBits.GuildMessages,
+    GatewayIntentBits.GuildMessageReactions,
+    GatewayIntentBits.DirectMessages,
+    ...(messageContentEnabled?[GatewayIntentBits.MessageContent]:[])
+  ],
+  // Message partials let deletes of uncached (backfilled) messages reach the corpus.
+  partials:[Partials.Channel,Partials.Message,Partials.Reaction,Partials.User]
+});
+const commands=[
+  new SlashCommandBuilder().setName("join").setDescription(bridge?"Join voice and stream eligible speakers to AmphionLive":"Join your voice channel and start processing speech locally"),
+  new SlashCommandBuilder().setName("leave").setDescription("Disconnect the AI and clear session memory"),
+  new SlashCommandBuilder().setName("mode").setDescription("Set the bot's talkativeness")
+    .addStringOption(o=>o.setName("style").setDescription("Conversation style").setRequired(true)
+      .addChoices({name:"Social — occasional banter",value:"social"},{name:"Active — reply to most turns",value:"active"},{name:"Name — only when addressed",value:"name"})),
+  new SlashCommandBuilder().setName("voice").setDescription("Choose a local AI voice")
+    .addStringOption(o=>o.setName("preset").setDescription("Voice").setRequired(true)
+      .addChoices({name:"Mina — Deadlock voice clone",value:"mina"},{name:"Asa — conversational",value:"asa"},{name:"Heart — feminine",value:"af_heart"},{name:"Bella — feminine",value:"af_bella"},{name:"Sarah — feminine",value:"af_sarah"},{name:"Adam — masculine",value:"am_adam"},{name:"Michael — masculine",value:"am_michael"})),
+  new SlashCommandBuilder().setName("ask").setDescription("Ask the AI to speak an answer in the channel")
+    .addStringOption(o=>o.setName("message").setDescription("Your message").setRequired(true).setMaxLength(400)),
+  new SlashCommandBuilder().setName("imagine").setDescription("Generate or restyle an image locally with ComfyUI")
+    .addStringOption(o=>o.setName("prompt").setDescription("What to create or how to restyle the image").setRequired(true).setMaxLength(400))
+    .addAttachmentOption(o=>o.setName("image").setDescription("Optional image to restyle / reimagine").setRequired(false)),
+  new SlashCommandBuilder().setName("memory").setDescription("View or manage what Asa remembers across calls and chats")
+    .addStringOption(o=>o.setName("action").setDescription("Memory action").setRequired(true)
+      .addChoices(
+        {name:"View — list saved memories",value:"view"},
+        {name:"Remember — save a new fact",value:"remember"},
+        {name:"Forget — delete by #id or keyword",value:"forget"},
+        {name:"Clear — wipe all saved memories",value:"clear"}
+      ))
+    .addStringOption(o=>o.setName("text").setDescription("Fact to remember, or #id / keyword to forget").setRequired(false).setMaxLength(220)),
+  new SlashCommandBuilder().setName("style").setDescription("Train or inspect how Asa mirrors your Discord speech style")
+    .addStringOption(o=>o.setName("action").setDescription("Style action").setRequired(true)
+      .addChoices(
+        {name:"Status — show learned slang & cadence",value:"status"},
+        {name:"Scan — learn from recent messages in this channel",value:"scan"},
+        {name:"Sample — feed a sample line of how you talk",value:"sample"},
+        {name:"Enable — turn style mirroring on",value:"on"},
+        {name:"Disable — turn style mirroring off",value:"off"},
+        {name:"Reset — clear learned style profile",value:"reset"},
+        {name:"History — read this channel's full history (mods)",value:"history"},
+        {name:"History all — read every channel's full history (mods)",value:"history-all"},
+        {name:"Opt out — stop saving my messages and delete them",value:"optout"},
+        {name:"Opt in — let Asa learn from my messages again",value:"optin"}
+      ))
+    .addStringOption(o=>o.setName("text").setDescription("Sample message when using Sample").setRequired(false).setMaxLength(200)),
+  new SlashCommandBuilder().setName("status").setDescription("Show listening status, conversation mode and voice"),
+];
+let current:Call|AmphionCall|undefined, joining=false, historyScanning=false;
+let lastEnd="No calls since startup.";
+type Capture={stop:(discard:boolean)=>void};
+class Call {
+  readonly player=createAudioPlayer();
+  readonly captures=new Map<string,Capture>();
+  private generation?:AbortController;
+  private readonly session=new AbortController();
+  private memory:Message[]=[];
+  private pending:Utterance[]=[];
+  private jobs:{pcm:Buffer;name:string;id:string}[]=[];
+  private processing=false;
+  private responseTimer?:ReturnType<typeof setTimeout>;
+  private deadline:ReturnType<typeof setTimeout>;
+  private lastReply=0;
+  private closed=false;
+  private manual=false;
+  private greeting=false;
+  private heard=0;
+  private played=0;
+  private issue="";
+  private lastInput=0;
+  private latency="";
+  mode:Mode=defaultMode;
+  voice=process.env.VOICE||"af_heart";
+  readonly channel:VoiceBasedChannel;
+  readonly connection:VoiceConnection;
+  constructor(channel:VoiceBasedChannel,connection:VoiceConnection){
+    this.channel=channel;
+    this.connection=connection;
+    connection.subscribe(this.player);
+    this.player.on("error",err=>{console.error("Playback error:",err.message);this.interrupt()});
+    connection.receiver.speaking.on("start",id=>this.capture(id));
+    watchConnection(connection,reason=>this.close(reason));
+    this.deadline=setTimeout(()=>this.close("session time limit"),Math.max(1,Number(process.env.MAX_SESSION_MINUTES)||180)*60000);
+  }
+  get ready(){return !this.closed}
+  leaveIfEmpty(){
+    if(!this.channel.members.some(m=>!m.user.bot))this.close("voice channel empty");
+  }
+  status(){
+    const voice=this.channel.guild.members.me?.voice;
+    const state=this.connection.state.status!==VoiceConnectionStatus.Ready?"Reconnecting":
+      !audioReady(this.connection)?"Waiting for Discord voice encryption":
+      voice?.serverMute?"Server muted":voice?.serverDeaf?"Server deafened":"Listening";
+    return [state,this.mode,this.voice,"Transcribed "+this.heard,"Played "+this.played,this.latency,this.issue].filter(Boolean).join(" | ");
+  }
+  async greet(){
+    this.greeting=true;
+    try{
+      const audio=await synthesize(spokenText("Hey, it's "+name+". What's up?",name),this.voice,this.session.signal);
+      await this.play(audio,this.session.signal);
+    }catch(err){
+      if(this.ready){this.issue="Greeting failed";console.error(this.issue,(err as Error).message)}
+    }finally{this.greeting=false;this.schedule()}
+  }
+  private interrupt(){
+    this.generation?.abort(); this.generation=undefined;
+    this.player.stop(true);
+  }
+  close(reason="bot shutdown"){
+    if(this.closed)return;
+    this.closed=true;clearTimeout(this.deadline);
+    this.session.abort();
+    this.interrupt();
+    for(const c of this.captures.values())c.stop(true);
+    this.captures.clear();this.pending=[];this.jobs=[];this.memory=[];
+    if(this.responseTimer)clearTimeout(this.responseTimer);
+    if(this.connection.state.status!==VoiceConnectionStatus.Destroyed)this.connection.destroy();
+    if(current===this)current=undefined;
+    lastEnd="Last call ended ("+reason+").";
+    console.log(lastEnd,"Session memory discarded.");
+  }
+  private capture(id:string){
+    if(!this.ready||this.captures.has(id))return;
+    const member=this.channel.members.get(id);
+    if(!member||member.user.bot)return;
+    const receiver=this.connection.receiver;
+    const stream=receiver.subscribe(id,{end:{behavior:EndBehaviorType.AfterSilence,duration:silenceMs}});
+    const decoder=new prism.opus.Decoder({rate:48000,channels:2,frameSize:960});
+    const parts:Buffer[]=[];let size=0, voiced=0, finished=false;
+    const stop=(discard:boolean)=>{
+      if(finished)return;finished=true;clearTimeout(limit);
+      this.captures.delete(id);stream.unpipe(decoder);stream.destroy();decoder.destroy();
+      if(!discard&&this.ready&&voiced>=120&&size>=4800){
+        if(this.jobs.length<8){
+          this.jobs.push({id,pcm:Buffer.concat(parts),name:member.displayName.slice(0,64)});
+          void this.process();
+        }
+      }
+      this.schedule();
+    };
+    const limit=setTimeout(()=>stop(false),16000);
+    this.captures.set(id,{stop});
+    stream.on("error",()=>{this.issue="Voice receive error";stop(true)});
+    decoder.on("error",()=>{this.issue="Voice decoding error";stop(true)});
+    decoder.on("data",(data:Buffer)=>{
+      if(!this.ready)return stop(true);
+      const pcm=downsample(data);
+      size+=pcm.length;parts.push(pcm);
+      if(rms(pcm)>220){voiced+=pcm.length/32;this.lastInput=performance.now()}
+      if(voiced>=180&&this.generation)this.interrupt();
+      if(size>=512000)stop(false);
+    });
+    decoder.once("end",()=>stop(false));
+    stream.once("close",()=>{if(!finished&& !stream.readableEnded)stop(true)});
+    stream.pipe(decoder);
+  }
+  private async process(){
+    if(this.processing)return;
+    this.processing=true;
+    try{
+      while(this.ready&&this.jobs.length){
+        const job=this.jobs.shift()!;
+        try{
+          const text=await transcribe(job.pcm,this.session.signal);
+          if(text&&this.ready){
+            this.heard++;
+            this.pending.push({name:job.name,text});
+            if(this.pending.length>12)this.pending.shift();
+            if(!isTestRun){
+              if(!corpus.isOptedOut(job.id))store.observeUtterance(text,"voice",name);
+              store.checkExplicitRemember(job.name,text);
+              void maybeExtractMemoryFact(job.name,text);
+            }
+          }
+        }catch(err){if(this.ready){this.issue="Transcription failed";console.error(this.issue,(err as Error).message)}}
+      }
+    } finally {this.processing=false;this.schedule()}
+  }
+  ask(displayName:string,text:string){
+    if(!this.ready)throw Error("The call has ended.");
+    if(!this.greeting)this.interrupt();
+    this.pending.push({name:displayName,text});this.manual=true;this.schedule();
+  }
+  private schedule(){
+    if(this.responseTimer)clearTimeout(this.responseTimer);
+    if(!this.ready||this.greeting||!this.pending.length||(!this.manual&&(this.processing||this.captures.size)))return;
+    this.responseTimer=setTimeout(()=>void this.respond(),this.manual?0:settleMs);
+  }
+  private async respond(){
+    if(!this.ready||this.greeting||this.generation||!this.pending.length||(!this.manual&&(this.captures.size||this.processing)))return;
+    const turns=this.pending.splice(0);
+    const forced=this.manual;this.manual=false;
+    const content=turns.map(t=>JSON.stringify({speaker:t.name,said:t.text})).join("\n");
+    this.memory.push({role:"user",content});
+    this.memory=this.memory.slice(-16);
+    const solo=this.channel.members.filter(m=>!m.user.bot).size===1;
+    if(!forced&&!shouldReply(this.mode,turns,name,Date.now()-this.lastReply,Math.random(),solo))return;
+    const started=forced?performance.now():this.lastInput;
+    const ctl=new AbortController();this.generation=ctl;
+    const signal=ctl.signal;
+    const said:string[]=[];
+    this.lastReply=Date.now();
+    let playback=Promise.resolve();
+    try {
+      const combinedSaid=turns.map(t=>t.text).join(" ");
+      const searchResults=!isTestRun&&needsWebSearch(combinedSaid)?await webSearch(combinedSaid,signal):[];
+      const sys=systemPrompt(name)+(isTestRun?"":store.memoryPromptSection(name)+store.stylePromptSection("voice",corpus.size<200)+(store.styleEnabled?corpus.promptSection(combinedSaid,{k:6}):""))+formatSearchContext(searchResults);
+      const messages:Message[]=[{role:"system",content:sys+silverContext(combinedSaid)},...this.memory];
+      for await(const chunk of generate(messages,signal)){
+        if(signal.aborted||!this.ready)break;
+        const text=cleanSpeech(chunk);if(!text)continue;
+        // Synthesize only one phrase ahead while the previous one is playing.
+        const pcm=await synthesize(spokenText(text,name),this.voice,signal);
+        await playback;
+        if(signal.aborted||!this.ready)break;
+        playback=this.play(pcm,signal,said.length===0?started:undefined).then(()=>{
+          if(!signal.aborted)said.push(text);
+        }).catch(err=>{
+          if(!signal.aborted){this.issue="Playback failed";console.error(this.issue,(err as Error).message);ctl.abort()}
+        });
+      }
+    } catch(err){if(!signal.aborted){this.issue="Response failed";console.error(this.issue,(err as Error).message)}}
+    finally{
+      await playback;
+      if(said.length&&this.ready&&this.generation===ctl){
+        this.memory.push({role:"assistant",content:said.join(" ")});
+      }
+      if(this.generation===ctl)this.generation=undefined;
+      this.schedule();
+    }
+  }
+  private async play(pcm:Buffer,signal:AbortSignal,started?:number){
+    if(signal.aborted)return;
+    if(!pcm.length)throw Error("Speech service returned empty audio.");
+    const deadline=Date.now()+15000;
+    while(!audioReady(this.connection)){
+      if(Date.now()>=deadline)throw Error("Discord voice session did not become ready.");
+      await delay(100,undefined,{signal});
+    }
+    if(signal.aborted)return;
+    const raw=upsample(pcm);
+    const resource=createAudioResource(Readable.from([raw]),{inputType:StreamType.Raw});
+    await new Promise<void>((resolve,reject)=>{
+      const playing=()=>{if(started)this.latency="Last reply "+((performance.now()-started)/1000).toFixed(2)+"s"};
+      const end=()=>{cleanup();resolve()};
+      const fail=(e:Error)=>{cleanup();reject(e)};
+      const abort=()=>{this.player.stop(true);end()};
+      const cleanup=()=>{this.player.off(AudioPlayerStatus.Playing,playing);this.player.off(AudioPlayerStatus.Idle,end);this.player.off("error",fail);signal.removeEventListener("abort",abort)};
+      this.player.once(AudioPlayerStatus.Playing,playing);
+      this.player.once(AudioPlayerStatus.Idle,end);
+      this.player.once("error",fail);signal.addEventListener("abort",abort,{once:true});
+      this.player.play(resource);
+    });
+    if(!signal.aborted){
+      if(!resource.playbackDuration)throw Error("Audio player did not play any frames.");
+      this.played++;this.issue="";
+      if(this.greeting)console.log("Greeting played for",resource.playbackDuration,"ms.");
+    }
+  }
+}
+async function handle(i:ChatInputCommandInteraction){
+  if(i.guildId!==guildId||!i.inGuild())return;
+  const member=await i.guild!.members.fetch(i.user.id);
+  const channel=member.voice.channel;
+  const reply=(content:string)=>i.reply({content,flags:MessageFlags.Ephemeral});
+  if(bridge&&i.commandName!=="leave"&&!allowed(bridge,i.user.id,client.user!.id,i.user.bot))
+    return reply("Your account isn't enabled for this voice bridge.");
+  if(i.commandName==="imagine"){
+    const prompt=i.options.getString("prompt",true);
+    const att=i.options.getAttachment("image",false);
+    if(att&&!isImageAttachment(att.contentType,att.name))return reply("Attach a PNG, JPG, WEBP, or GIF image to restyle.");
+    await i.deferReply();
+    const src=att?await fetchImageAsBase64(att.url):null;
+    const plan=src?null:await planVisualRequest(prompt,/\bmeme\b|\bsaying\b/i.test(prompt));
+    const png=await generateComfyImage({prompt:plan?.scene||prompt,sourceImage:src?.buffer,memeTop:plan?.memeTop,memeBottom:plan?.memeBottom});
+    const label=src?"Reimagined":"Imagined";
+    await i.editReply({
+      content:`**${label}:** ${prompt}`,
+      files:[new AttachmentBuilder(png,{name:"asa-imagine.png"})]
+    });
+    return;
+  }
+  if(i.commandName==="memory"){
+    const action=i.options.getString("action",true);
+    const text=(i.options.getString("text",false)||"").trim();
+    if(action==="view"){
+      const facts=store.listFacts();
+      if(!facts.length)return reply("No saved memories yet. Tell me `remember that ...` or use `/memory action:Remember`.");
+      const lines=facts.slice(-25).map(f=>`#${f.id} (${f.speaker}): ${f.text}`).join("\n");
+      return reply(`**Saved memories (${facts.length}):**\n${lines}`.slice(0,1950));
+    }
+    if(action==="remember"){
+      if(!text)return reply("Provide `text` with what you want me to remember.");
+      const added=store.addFact(member.displayName,text);
+      return reply(added?`Remembered (#${added.id}): ${added.text}`:"I already have that saved.");
+    }
+    if(action==="forget"){
+      if(!text)return reply("Provide `text` with the `#id` or keyword to forget.");
+      const removed=store.removeFact(text);
+      return reply(removed?`Forgot #${removed.id}: ${removed.text}`:"Couldn't find a matching memory.");
+    }
+    if(action==="clear"){
+      const n=store.clearFacts();
+      return reply(`Cleared ${n} saved memories.`);
+    }
+  }
+  if(i.commandName==="style"){
+    const action=i.options.getString("action",true);
+    const text=(i.options.getString("text",false)||"").trim();
+    if(action==="status"){
+      refreshPreferences();
+      return reply(store.styleSummary()+"\nLocal chat model trained on "+corpus.styleModel().count+" messages.\nPreference rounds saved: "+preferences.count);
+    }
+    if(action==="optout"){
+      const n=corpus.optOut(i.user.id);
+      return reply(`Done. I won't save your messages anymore, and I deleted ${n} I already had.`);
+    }
+    if(action==="optin"){corpus.optIn(i.user.id);return reply("Got it, I'll learn from your messages again.");}
+    if(action==="history"||action==="history-all"){
+      if(!messageContentEnabled)return reply("Turn on **Message Content Intent** in the Discord Developer Portal and set `MESSAGE_CONTENT_INTENT=true` in `.env` first.");
+      if(!i.memberPermissions?.has("ManageMessages"))return reply("Only people with Manage Messages can run a full history scan.");
+      const me=i.guild!.members.me||await i.guild!.members.fetchMe();
+      const targets=action==="history"
+        ?(i.channel&&"messages" in i.channel?[i.channel]:[])
+        :[...i.guild!.channels.cache.values()].filter(ch=>ch.type===ChannelType.GuildText&&ch.permissionsFor(me)?.has(["ViewChannel","ReadMessageHistory"]));
+      if(!targets.length)return reply("Run this inside a text channel I can read.");
+      if(historyScanning)return reply("A history scan is already running.");
+      await i.deferReply({flags:MessageFlags.Ephemeral});
+      historyScanning=true;
+      let lastEdit=0, total=0, added=0;
+      try{
+        for(const ch of targets){
+          const r=await backfillChannel(ch as unknown as FetchableChannel,corpus,{botName:name,botId:client.user!.id,onProgress:read=>{
+            if(Date.now()-lastEdit<5000)return;
+            lastEdit=Date.now();
+            void i.editReply(`Reading history… ${total+read} messages so far (in <#${ch.id}>).`).catch(()=>{});
+          }});
+          total+=r.read;added+=r.added;
+        }
+        console.log(`History scan: read ${total} messages, saved ${added} new lines (${corpus.size} total).`);
+        await i.editReply(`Done. Read ${total} messages and saved ${added} new lines. I now have ${corpus.size} messages to learn from.`).catch(()=>{});
+      }catch(err){
+        await i.editReply("History scan stopped: "+(err as Error).message.slice(0,180)+". Run it again to continue where it left off.").catch(()=>{});
+      }finally{historyScanning=false}
+      return;
+    }
+    if(action==="on"){store.setStyleEnabled(true);return reply("Style mirroring enabled.");}
+    if(action==="off"){store.setStyleEnabled(false);return reply("Style mirroring paused.");}
+    if(action==="reset"){store.resetStyle();return reply("Cleared the speech and text summary. Chat history and local practice choices are kept separately.");}
+    if(action==="sample"){
+      if(!text)return reply("Provide `text` with an example of how your group talks.");
+      const ok=store.observeUtterance(text,"text",name);
+      return reply(ok?"Learned that phrasing sample.":"Sample was too short or contained only links/commands.");
+    }
+    if(action==="scan"){
+      if(!i.channel||!("messages" in i.channel))return reply("Run `/style action:Scan` inside a text channel.");
+      await i.deferReply({flags:MessageFlags.Ephemeral});
+      const fetched=await i.channel.messages.fetch({limit:100}).catch(()=>null);
+      if(!fetched)return await i.editReply("Couldn't fetch messages in this channel (check Read Message History permission).");
+      const lines:string[]=[];
+      for(const m of fetched.values()){
+        if(m.author.bot||m.system||!m.content||m.webhookId||corpus.isOptedOut(m.author.id))continue;
+        lines.push(stripBotMention(m.content,client.user!.id));
+      }
+      const learned=store.ingestBatch(lines.reverse(),"text",name);
+      if(!lines.length){
+        return await i.editReply(
+          "Discord hid non-mention message text because **Message Content Intent** is off.\n" +
+          "To scan full channels automatically: enable **Message Content Intent** under **Bot** in the Discord Developer Portal and uncomment `MESSAGE_CONTENT_INTENT=true` in `.env` — or run `npm run train-style -- your-chat-export.json`."
+        );
+      }
+      return await i.editReply(`Scanned ${lines.length} readable messages and learned ${learned} style samples.\n\n${store.styleSummary()}`);
+    }
+  }
+  if(!current&&i.commandName==="status")return reply(joining?"Connecting...":"Disconnected. "+lastEnd);
+  if(i.commandName==="join"){
+    if(!channel||channel.type!==ChannelType.GuildVoice)return reply("Join a regular voice channel first.");
+    if(bridge?.channels.size&&!bridge.channels.has(channel.id))return reply("AmphionLive is disabled in this channel.");
+    if(current||joining)return reply("The bot is already in a call or connecting.");
+    if(!channel.joinable||!channel.speakable)return reply("I need permission to connect and speak in that voice channel. Check the channel permissions and user limit.");
+    joining=true;
+    let conn:VoiceConnection|undefined;
+    try{
+      await i.deferReply({flags:MessageFlags.Ephemeral});
+      console.log("Received /join. Connecting to voice.");
+      if(!bridge){
+        const local=await health();
+        if(!local.voices.includes(process.env.VOICE||"af_heart"))throw Error("Unknown configured VOICE.");
+        void warmModel().catch(()=>console.warn("Could not preload the conversation model."));
+      }
+      conn=joinVoiceChannel({guildId:channel.guild.id,channelId:channel.id,adapterCreator:channel.guild.voiceAdapterCreator,selfDeaf:false,selfMute:false});
+      conn.on("error",err=>console.error("Voice error:",err.message));
+      await entersState(conn,VoiceConnectionStatus.Ready,20000);
+      const call=bridge?new AmphionCall(channel,conn,bridge,reason=>{
+        if(current===call)current=undefined;
+        lastEnd="Last call ended ("+reason+").";
+      }):new Call(channel,conn);
+      current=call;
+      call.leaveIfEmpty();
+      if(!call.ready)return await i.editReply("The voice channel is empty. Disconnected.");
+      // Discord needs an acknowledgement, but a successful join needs no text.
+      // A failed interaction cleanup must never disconnect a working voice call.
+      if(call instanceof Call)void call.greet();
+      await i.deleteReply().catch(()=>console.warn("Could not clear the private /join indicator."));
+    }catch(err){
+      current?.close("join failed");if(conn&&conn.state.status!==VoiceConnectionStatus.Destroyed)conn.destroy();
+      if(!i.deferred)throw err;
+      await i.editReply("Couldn't join: "+(err as Error).message);
+    }finally{joining=false}
+    return;
+  }
+  if(!current||current.channel.id!==channel?.id)return reply("Join the bot's voice channel first.");
+  const call=current;
+  switch(i.commandName){
+    case "leave":call.close("/leave");return reply("Disconnected and cleared session memory.");
+    case "mode":
+      if(call instanceof AmphionCall)return reply("AmphionLive controls the conversation mode.");
+      call.mode=i.options.getString("style",true) as Mode;return reply("Mode: "+call.mode);
+    case "voice":
+      if(call instanceof AmphionCall)return reply("The AmphionLive voice is set when the session opens.");
+      call.voice=i.options.getString("preset",true);return reply("Voice: "+call.voice);
+    case "ask":call.ask(member.displayName,i.options.getString("message",true));return reply("Request queued.");
+    case "status":return reply(call.status());
+  }
+}
+client.on(Events.VoiceStateUpdate,(old:VoiceState,next:VoiceState)=>{
+  if(!current||next.guild.id!==guildId)return;
+  if(next.id===client.user?.id&&next.channelId!==current.channel.id){current.close(next.channelId?"channel move":"Discord voice removal");return}
+  if(old.channelId===current.channel.id&&next.channelId!==current.channel.id){
+    if(current instanceof AmphionCall)current.userLeft(next.id);
+    current.leaveIfEmpty();
+  }
+});
+const chatThreads=new Map<string,{updated:number;messages:Message[]}>();
+const describedImages=new Set<string>();
+let chatChain=Promise.resolve(), chatPending=0;
+// ---- Chiming in: sometimes joining a conversation nobody asked her into ----
+const botSpoke=new Map<string,number>(), humanTimes=new Map<string,number[]>(), chimePending=new Set<string>();
+const CHIME_NOTE="\nNobody asked you anything this time: you're jumping into the chat on your own, like a friend who's been reading along. "+
+  "Add one short, natural message to the newest message (a reaction, a take, a joke, or a quick answer if they asked the group). "+
+  "Don't greet anyone or announce yourself. If you have nothing worth adding, reply with exactly SKIP.";
+function noteHumanMessage(channelId:string){
+  const now=Date.now();
+  const times=(humanTimes.get(channelId)||[]).filter(t=>now-t<300_000);
+  times.push(now);humanTimes.set(channelId,times);
+}
+function scheduleChimeIn(msg:DiscordMessage){
+  if(!messageContentEnabled||isTestRun||!client.user||chimePending.has(msg.channelId))return;
+  const ok=shouldChimeIn({
+    text:msg.content||"",
+    replyToSomeoneElse:!!msg.reference&&msg.mentions.repliedUser?.id!==client.user.id,
+    msSinceBotSpoke:Date.now()-(botSpoke.get(msg.channelId)||0),
+    recentHumanMessages:(humanTimes.get(msg.channelId)||[]).length,
+    rate:Number(process.env.CHIME_RATE??"0.08"),
+    cooldownMs:Number(process.env.CHIME_COOLDOWN_MIN??"15")*60_000,
+    random:Math.random()
+  });
+  if(!ok)return;
+  chimePending.add(msg.channelId);
+  // Read along for a bit first, like a person would. If the chat moved on a lot, the moment passed.
+  setTimeout(async()=>{
+    try{
+      const newer=await msg.channel.messages.fetch({limit:5,after:msg.id}).catch(()=>null);
+      if(newer&&newer.size>=3)return;
+      if(Date.now()-(botSpoke.get(msg.channelId)||0)<60_000)return;
+      botSpoke.set(msg.channelId,Date.now()); // the cooldown counts even if she decides to skip
+      await handleChatMessage(msg,true);
+    }finally{chimePending.delete(msg.channelId)}
+  },6000+Math.random()*14000);
+}
+
+async function handleChatMessage(msg:DiscordMessage,chimeIn=false){
+  if(msg.author.bot||msg.webhookId||msg.system||!client.user)return;
+  if(!("send" in msg.channel))return;
+  const channel=msg.channel;
+  const botId=client.user.id;
+  if(msg.inGuild()){
+    if(msg.guildId!==guildId)return;
+    if(!chimeIn){void maybeReact(msg);noteHumanMessage(msg.channelId);}
+    if(bridge&&!allowed(bridge,msg.author.id,botId,msg.author.bot))return;
+    // Like a person in the channel: answer a tag, a reply to one of her messages, or her name.
+    const tagged=msg.mentions.has(botId,{ignoreEveryone:true,ignoreRoles:true});
+    if(!chimeIn&&!addressedToBot({tagged,repliedToBot:msg.mentions.repliedUser?.id===botId,text:msg.content||""},name)){
+      if(messageContentEnabled&&!isTestRun&&store.styleEnabled&&msg.content&&!corpus.isOptedOut(msg.author.id)){
+        store.observeUtterance(msg.content,"text",name);
+        corpus.add({id:msg.id,channelId:msg.channelId,authorId:msg.author.id,ts:msg.createdTimestamp,text:msg.content},name);
+      }
+      scheduleChimeIn(msg);
+      return;
+    }
+  }else if(msg.channel.type===ChannelType.DM){
+    if(bridge&&!allowed(bridge,msg.author.id,botId,msg.author.bot))return;
+    const guild=client.guilds.cache.get(guildId!);
+    if(!guild)return;
+    const member=guild.members.cache.get(msg.author.id)||await guild.members.fetch(msg.author.id).catch(()=>null);
+    if(!member)return;
+  }else return;
+  if(chatPending>=6)return;
+
+  let raw=msg.content||"";
+  for(const [id,user] of msg.mentions.users){
+    if(id===botId)continue;
+    const label=msg.guild?.members.cache.get(id)?.displayName||user.globalName||user.username;
+    raw=raw.replace(new RegExp("<@!?"+id+">","g"),"@"+label);
+  }
+  let said=stripBotMention(raw,botId);
+
+  const audioAtt=[...msg.attachments.values()].find(a=>isAudioAttachment(a.contentType,a.name));
+  const ownImageAtt=[...msg.attachments.values()].find(a=>isImageAttachment(a.contentType,a.name));
+
+  let ref:DiscordMessage|null=null;
+  let replyingTo:{speaker:string;said:string}|undefined;
+  if(msg.reference?.messageId){
+    ref=await msg.fetchReference().catch(()=>null);
+    if(ref){
+      const refText=stripBotMention(ref.content||"",botId).slice(0,400);
+      if(refText){
+        const refSpeaker=ref.author.id===botId?name:(ref.member?.displayName||ref.author.globalName||ref.author.username);
+        replyingTo={speaker:refSpeaker.slice(0,64),said:refText};
+      }
+    }
+  }
+  const refImageAtt=!ownImageAtt&&ref?[...ref.attachments.values()].find(a=>isImageAttachment(a.contentType,a.name)):undefined;
+  let imageAttUrl=ownImageAtt?.url||refImageAtt?.url;
+  // People often send the picture first and tag Asa in the next message: use their latest
+  // picture from the last 3 minutes, unless it was already described in this conversation.
+  if(!imageAttUrl&&!ref&&!chimeIn){
+    const recent=await channel.messages.fetch({limit:8,before:msg.id}).catch(()=>null);
+    for(const m of recent?.values()||[]){
+      if(m.author.id!==msg.author.id||Date.now()-m.createdTimestamp>180_000)continue;
+      const att=[...m.attachments.values()].find(a=>isImageAttachment(a.contentType,a.name));
+      if(att){if(!describedImages.has(att.url))imageAttUrl=att.url;break}
+    }
+  }
+
+  // A chime-in may end up skipped, so it only shows "typing..." once it has something to say.
+  if(!chimeIn&&"sendTyping" in channel)void channel.sendTyping().catch(()=>{});
+  const typing=!chimeIn&&"sendTyping" in channel?setInterval(()=>void channel.sendTyping().catch(()=>{}),7000):undefined;
+  chatPending++;
+  chatChain=chatChain.then(async()=>{
+    try{
+      let incomingVoiceNote=false;
+      if(audioAtt){
+        const pcm16k=await decodeAudioUrlTo16kPcm(audioAtt.url,audioAtt.name);
+        if(pcm16k){
+          const transcript=await transcribe(pcm16k,AbortSignal.timeout(35000)).catch(()=>"");
+          if(transcript){
+            incomingVoiceNote=true;
+            said=said?`${said} (voice note: "${transcript}")`:transcript;
+          }
+        }
+      }
+      if(!said&&imageAttUrl)said="What's going on in this image?";
+      if(!said&&msg.attachments.size)said="[sent an attachment]";
+      if(!said)said=replyingTo?"What do you think about this?":"Hey!";
+
+      const speaker=(msg.member?.displayName||msg.author.globalName||msg.author.username).slice(0,64);
+      if(!isTestRun&&!chimeIn&&said!=="[sent an attachment]"&&said!=="What's going on in this image?"){
+        if(!corpus.isOptedOut(msg.author.id))store.observeUtterance(said,incomingVoiceNote?"voice":"text",name);
+        store.checkExplicitRemember(speaker,said);
+      }
+
+      // 1. Check for /imagine or conversational image restyling via local ComfyUI
+      const imagine=chimeIn?null:parseImagineIntent(said,!!imageAttUrl);
+      if(imagine){
+        const src=imagine.mode==="reimagine"&&imageAttUrl?await fetchImageAsBase64(imageAttUrl):null;
+        // The recent conversation lets "generate that" or "show me how he'd look" mean something.
+        const thread=chatThreads.get(msg.channelId)?.messages||[];
+        const plan=await planVisualRequest(said,imagine.isMeme,undefined,conversationContext(thread,name));
+        const png=await generateComfyImage({
+          prompt:src?imagine.prompt:plan.scene,
+          sourceImage:src?.buffer,
+          memeTop:plan.memeTop,
+          memeBottom:plan.memeBottom
+        });
+        const file=new AttachmentBuilder(png,{name:imagine.isMeme?"asa-meme.png":"asa-imagine.png"});
+        // Just the picture: no caption text above it, and a plain message rather than a Discord reply.
+        await channel.send({files:[file],allowedMentions:{parse:[]}});
+        botSpoke.set(channel.id,Date.now());
+        // Keep the request and what was drawn in the thread, so follow-ups know about it.
+        chatThreads.set(msg.channelId,{updated:Date.now(),messages:[...thread,
+          {role:"user" as const,content:JSON.stringify({speaker,said:said.slice(0,700)})},
+          {role:"assistant" as const,content:`[sent a picture: ${src?imagine.prompt:plan.scene}]`}].slice(-16)});
+        return;
+      }
+
+      // 2. Group chat "catch me up" summary context if requested
+      let catchupContext="";
+      if(/\b(?:catch\s+me\s+up|what\s+did\s+i\s+miss|summarize\s+(?:the\s+)?(?:chat|messages|thread)|tl;?dr)\b/i.test(said)&&"messages" in channel){
+        const recent=await channel.messages.fetch({limit:30}).catch(()=>null);
+        if(recent){
+          const lines=[...recent.values()]
+            .filter(m=>m.id!==msg.id&&!m.system&&m.content)
+            .reverse()
+            .slice(-20)
+            .map(m=>`${m.member?.displayName||m.author.username}: ${stripBotMention(m.content,botId).slice(0,180)}`);
+          if(lines.length)catchupContext="\nRecent messages in this channel:\n"+lines.join("\n");
+        }
+      }
+
+      // What people have been saying in the channel lately, so she follows the conversation
+      // instead of only seeing the messages addressed to her.
+      let recentChat="";
+      if(!catchupContext){
+        const recent=await channel.messages.fetch({limit:12,before:msg.id}).catch(()=>null);
+        // Her own lines are left out: they're already in the thread, and showing them twice invites repeats.
+        if(recent)recentChat=formatRecentChat([...recent.values()].filter(m=>!m.system&&m.author.id!==botId).map(m=>({
+          author:(m.member?.displayName||m.author.globalName||m.author.username).slice(0,64),
+          text:stripBotMention(m.content||"",botId),ts:m.createdTimestamp,own:m.author.id===botId})),Date.now(),name);
+      }
+
+      // 3. Vision + Live Web Search + Memory + Group Style Chat Reply
+      const visionImg=imageAttUrl?await fetchImageAsBase64(imageAttUrl):null;
+      let picture:string|undefined;
+      if(visionImg&&imageAttUrl){
+        picture=await describeImage(visionImg.base64,said,AbortSignal.timeout(45000)).catch(err=>{
+          console.error("Image description failed:",(err as Error).message);return undefined;
+        });
+        describedImages.add(imageAttUrl);
+        if(describedImages.size>200)describedImages.delete(describedImages.values().next().value!);
+      }
+      const searchResults=!isTestRun&&needsWebSearch(said)?await webSearch(said):[];
+      const now=Date.now();
+      for(const [key,thread] of chatThreads){
+        if(now-thread.updated>3_600_000)chatThreads.delete(key);
+      }
+      const existing=chatThreads.get(msg.channelId)?.messages||[];
+      const payloadObj={speaker,said:said.slice(0,700),...(replyingTo?{replyingTo}:{}),...(picture?{picture_they_shared:picture}:{})};
+      const storedTurn:Message={role:"user",content:JSON.stringify(payloadObj)};
+      // If describing failed, fall back to handing the picture itself to the vision model.
+      const liveTurn:Message=visionImg&&!picture?{...storedTurn,images:[visionImg.base64]}:storedTurn;
+      const learnStyle=!isTestRun&&store.styleEnabled;
+      const examples=learnStyle?corpus.examplesFor(said):{section:"",lines:[] as string[]};
+      const group=learnStyle?corpus.styleModel():undefined;
+      if(group)refreshPreferences();
+      const style=group?(group.prompt()||store.stylePromptSection("text",false)):"";
+      const allowVisual=!chimeIn&&asksForVisual(said);
+      const sys=textSystemPrompt(name,allowVisual,said+" "+(replyingTo?.said||""))+
+        (isTestRun?"":store.memoryPromptSection(name))+examples.section+
+        formatSearchContext(searchResults)+catchupContext+recentChat+style+(group?preferences.prompt():"")+silverContext(said,replyingTo?.said);
+
+      // Words she keeps reusing across recent replies ("chopped" every time): tell her to give them a rest.
+      const ownEarlier=existing.filter(m=>m.role==="assistant").map(m=>m.content);
+      const overused=overusedWords(ownEarlier.slice(-5));
+      const replySys=sys+(chimeIn?CHIME_NOTE:"")+(overused.length?`\nWords you've been overusing in your last replies (don't use them this time unless they bring them up): ${overused.join(", ")}.`:"");
+      let rawReply=await chatReply([{role:"system",content:replySys},...existing,liveTurn],AbortSignal.timeout(90000));
+      const searchReq=rawReply.match(/^\s*\[\[\s*SEARCH\s*:\s*([^\]]+?)\s*\]\]\s*$/i);
+      if(searchReq&&!isTestRun&&process.env.WEB_SEARCH!=="false"){
+        const extraResults=await webSearch(searchReq[1].trim());
+        const groundedSys=replySys+formatSearchContext(extraResults);
+        rawReply=await chatReply([{role:"system",content:groundedSys},...existing,liveTurn],AbortSignal.timeout(90000));
+      }
+      rawReply=rawReply.replace(/\[\[\s*SEARCH\s*:[^\]]*\]\]/gi,"").trim();
+      const extracted=extractEmbeddedImagine(rawReply);
+      // The small chat model sometimes adds image tags to ordinary replies; only render when the user asked for a picture.
+      const embedded=extracted&&allowVisual?extracted:null;
+      let out=cleanChatReply(extracted?extracted.cleanReply||(embedded?"here u go":"lol"):rawReply);
+      // The model sometimes sends back a line it was shown: its own earlier reply, a style example,
+      // or someone's message from the channel context ("yo mb pimp"), or leans on the same word again.
+      // Ask once more for something new; if that's a copy too, say nothing rather than parrot.
+      const earlierLines=ownEarlier.flatMap(c=>c.split("\n"));
+      const contextLines=recentChat.split("\n").slice(2).flatMap(l=>[l,l.replace(/^[^:]{1,70}:\s*/,"")]);
+      const shownLines=[...earlierLines,...examples.lines,...contextLines];
+      const repeats=(text:string)=>allLinesCopied(text,shownLines)||reusedWords(text,overused,said).length>0;
+      // Compare only casual drafts. Never shorten or replace a substantive answer for style.
+      const compare=group && !allowVisual && !visionImg && !searchResults.length && !catchupContext &&
+        !chimeIn && casualTurn(said,out) ? group : undefined;
+      const repeated=repeats(out);
+      const rerank=compare && (preferences.count>0 || (compare.ready && compare.score(out)<compare.cutoff));
+      if(repeated||rerank){
+        const avoid=reusedWords(out,overused,said);
+        const feedback=repeated?"Write a fresh reply without copying previous messages."+(avoid.length?" Avoid these words this time. "+avoid.join(", "):""):
+          "Rephrase your last draft in this group's everyday wording. Keep its meaning, subject and facts. Answer in one natural line. Return only the new message.";
+        const retryMessages:Message[]=repeated?
+          [{role:"system",content:replySys+"\n"+feedback},...existing,liveTurn]:
+          [{role:"system",content:replySys},...existing,liveTurn,{role:"assistant",content:out},{role:"user",content:feedback}];
+        const retry=await chatReply(retryMessages,AbortSignal.timeout(repeated?90000:15000)).catch(()=>"");
+        const retryText=cleanChatReply(extractEmbeddedImagine(retry)?.cleanReply??retry);
+        if(retryText&&!repeats(retryText)&&!isSkip(retryText)&&
+           (repeated || (compare && casualTurn(said,retryText) && styleScore(compare,preferences,said,retryText)>styleScore(compare,preferences,said,out))))out=retryText;
+        else if(allLinesCopied(out,shownLines))out="";
+      }
+      out=stripCopiedLines(out,shownLines);
+      if(!out||(chimeIn&&isSkip(out)))return;
+
+      if(!chatThreads.has(msg.channelId)&&chatThreads.size>=32){
+        const oldest=chatThreads.keys().next().value;
+        if(oldest)chatThreads.delete(oldest);
+      }
+      const files:AttachmentBuilder[]=[];
+      let sentPicture=false;
+      if(embedded){
+        // The model decided to make a picture mid-conversation: render it for real. Caption text
+        // goes on it only when they asked for a meme or for words on it.
+        const wantsCaption=/\bmeme\b|\bsaying\b|\bthat\s+says\b|\bcaption/i.test(said);
+        const png=await generateComfyImage({prompt:embedded.scene,memeTop:wantsCaption?embedded.memeTop:"",memeBottom:wantsCaption?embedded.memeBottom:""}).catch(err=>{
+          console.error("Embedded image render failed:",(err as Error).message);return null;
+        });
+        if(png){files.push(new AttachmentBuilder(png,{name:"asa-imagine.png"}));sentPicture=true;}
+      }
+      chatThreads.set(msg.channelId,{
+        updated:Date.now(),
+        messages:[...existing,storedTurn,{role:"assistant" as const,content:sentPicture?`[sent a picture: ${embedded!.scene}]`:out}].slice(-16)
+      });
+      if(wantsVoiceNoteReply(said,incomingVoiceNote)){
+        const spoken=cleanSpeech(out).slice(0,460);
+        if(spoken){
+          const pcm=await synthesize(spokenText(spoken,name),process.env.VOICE||"asa",AbortSignal.timeout(35000)).catch(()=>null);
+          if(pcm&&pcm.length>0)files.push(new AttachmentBuilder(pcm24kToWav(pcm),{name:"asa-voice.wav"}));
+        }
+      }
+
+      // A picture goes out on its own, without the text above it. Text goes out like a person
+      // types it: a short "typing..." pause, split into up to 3 messages at its line breaks.
+      if(sentPicture){await channel.send({files,allowedMentions:{parse:[]}});botSpoke.set(channel.id,Date.now());}
+      else{
+        const bursts=splitIntoBursts(out);
+        for(let b=0;b<bursts.length;b++){
+          const wait=typingDelayMs(bursts[b],b===0?Date.now()-msg.createdTimestamp:0,b>0);
+          if(wait>0){
+            if("sendTyping" in channel)void channel.sendTyping().catch(()=>{});
+            await delay(wait);
+          }
+          await channel.send({content:bursts[b],files:b===bursts.length-1?files:[],allowedMentions:{parse:[]}});
+          botSpoke.set(channel.id,Date.now());
+        }
+      }
+
+      if(!isTestRun)void maybeExtractMemoryFact(speaker,said);
+    }catch(err){
+      console.error("Chat reply failed:",(err as Error).message);
+      if(!chimeIn)await channel.send({content:"Couldn't finish that right now — "+(err as Error).message.slice(0,180),allowedMentions:{parse:[]}})
+        .catch(()=>{});
+    }
+  }).finally(()=>{
+    chatPending--;
+    if(typing)clearInterval(typing);
+  });
+}
+client.on(Events.MessageCreate,msg=>{void handleChatMessage(msg)});
+// Keep the saved chat history in step with Discord: deleted messages are forgotten, edits re-saved.
+client.on(Events.MessageDelete,msg=>{corpus.remove(msg.id)});
+client.on(Events.MessageBulkDelete,msgs=>{for(const id of msgs.keys())corpus.remove(id)});
+client.on(Events.MessageUpdate,(_old,next)=>{if(next.content)corpus.update(next.id,next.content,name)});
+// Learn which emoji people react with, live. Asa's own reactions don't count.
+client.on(Events.MessageReactionAdd,(reaction,user)=>{
+  const key=emojiKey(reaction.emoji);
+  if(key&&user.id!==client.user?.id&&!user.bot)corpus.bumpReaction(reaction.message.id,key,1);
+});
+client.on(Events.MessageReactionRemove,(reaction,user)=>{
+  const key=emojiKey(reaction.emoji);
+  if(key&&user.id!==client.user?.id&&!user.bot)corpus.bumpReaction(reaction.message.id,key,-1);
+});
+// Sometimes react the way the group does: only when similar past messages clearly got that
+// emoji (corpus.suggestReaction), at REACTION_RATE odds, at most once per channel every 90s.
+const reactCooldown=new Map<string,number>();
+async function maybeReact(msg:DiscordMessage){
+  const rate=Number(process.env.REACTION_RATE??"0.25");
+  if(!messageContentEnabled||isTestRun||!(rate>0)||!msg.content||!client.user)return;
+  if(Date.now()-(reactCooldown.get(msg.channelId)||0)<90_000)return;
+  const emoji=corpus.suggestReaction(stripBotMention(msg.content,client.user.id));
+  if(!emoji||Math.random()>=rate)return;
+  reactCooldown.set(msg.channelId,Date.now());
+  await delay(1500+Math.random()*4000);
+  await msg.react(emoji).catch(()=>{});
+}
+client.on(Events.InteractionCreate,async i=>{
+  if(!i.isChatInputCommand())return;
+  try{await handle(i)}catch(err){
+    console.error("Command error:",(err as Error).message);
+    const content=(err as Error).message;
+    if(i.deferred||i.replied)await i.followUp({content,flags:MessageFlags.Ephemeral}).catch(()=>{});
+    else await i.reply({content,flags:MessageFlags.Ephemeral}).catch(()=>{});
+  }
+});
+async function autoScanGuildStyle(guild:import("discord.js").Guild){
+  if(!messageContentEnabled||isTestRun)return;
+  const me=guild.members.me||await guild.members.fetchMe().catch(()=>null);
+  if(!me)return;
+  const textChannels=[...guild.channels.cache.values()]
+    .filter(ch=>ch.type===ChannelType.GuildText&&ch.permissionsFor(me)?.has(["ViewChannel","ReadMessageHistory"]))
+    .slice(0,6);
+  let totalRead=0, totalLearned=0, scannedChannels=0;
+  for(const ch of textChannels){
+    if(!("messages" in ch))continue;
+    const fetched=await ch.messages.fetch({limit:75}).catch(()=>null);
+    if(!fetched)continue;
+    const lines:string[]=[];
+    for(const m of fetched.values()){
+      if(m.author.bot||m.system||!m.content||m.webhookId||corpus.isOptedOut(m.author.id))continue;
+      lines.push(stripBotMention(m.content,guild.client.user.id));
+    }
+    if(lines.length){
+      scannedChannels++;
+      totalRead+=lines.length;
+      totalLearned+=store.ingestBatch(lines.reverse(),"text",name);
+    }
+  }
+  if(totalRead>0){
+    console.log(`Style auto-scan: read ${totalRead} messages across ${scannedChannels} channel(s), learned ${totalLearned} style samples.`);
+  }
+}
+async function registerCommands(guild:import("discord.js").Guild){
+  try{
+    await guild.commands.set(commands.filter(x=>!bridge||!["mode","voice"].includes(x.name)).map(x=>x.toJSON()));
+    console.log("Ready as "+guild.client.user.tag+"; commands registered in "+guild.name);
+    void autoScanGuildStyle(guild);
+  }catch(err){console.error("Command registration failed:",(err as Error).message)}
+}
+client.once(Events.ClientReady,c=>{
+  const guild=c.guilds.cache.get(guildId);
+  if(guild) return void registerCommands(guild);
+  console.log("Waiting for the bot to be added to the configured server. Use this Discord link:");
+  console.log("https://discord.com/oauth2/authorize?client_id="+c.user.id+"&scope=bot%20applications.commands&permissions=3148800&guild_id="+guildId);
+});
+client.on(Events.GuildCreate,guild=>{
+  if(client.isReady()&&guild.id===guildId) void registerCommands(guild);
+});
+for(const sig of ["SIGINT","SIGTERM"] as const)process.on(sig,()=>{current?.close();client.destroy();process.exit(0)});
+try{
+  await client.login(token);
+}catch(err){
+  const msg=((err as Error)?.message||"");
+  if(messageContentEnabled&&/disallowed intents/i.test(msg)){
+    console.warn("Message Content Intent isn't saved in Discord Developer Portal yet — starting without passive channel scan. Toggle Message Content Intent ON under Bot settings and restart.");
+    client.destroy();
+    client.options.intents=client.options.intents.remove(GatewayIntentBits.MessageContent);
+    try{
+      await client.login(token);
+    }catch{
+      console.error("Discord login failed. Check the bot token in .env and your connection.");
+      client.destroy();
+      process.exitCode=1;
+    }
+  }else{
+    console.error("Discord login failed. Check the bot token in .env and your connection.");
+    client.destroy();
+    process.exitCode=1;
+  }
+}

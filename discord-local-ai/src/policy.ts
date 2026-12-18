@@ -1,0 +1,141 @@
+export type Mode = "social" | "active" | "name";
+export interface Utterance { name: string; text: string }
+export const silenceMs=220;
+export const settleMs=15;
+export function spokenText(text:string,botName:string) {
+  return botName.toLowerCase()==="asa" ? text.replace(/\bAsa\b/gi,"Ah-sa") : text;
+}
+export function systemPrompt(name:string){
+  const personality=process.env.PERSONALITY||"Warm, candid, dry-witted friend on a late-night call — relaxed spoken rhythm, genuine curiosity, playful teasing, never stiff or assistant-like.";
+  return "You are "+name+", hanging out and gaming with friends in a live Discord voice call. "+personality+
+    " Speak naturally like a real conversation: 1 or 2 short, grounded sentences (usually 6 to 16 words) using contractions. Stay coherent and specific to what they actually said — react to their point, share a quick take, or ask one natural follow-up when appropriate. Do not invent fake real-life events about yourself or start every turn with the same interjection. Never sound like customer support, never give AI disclaimers, never repeat their question, and never use emojis, markdown, lists, stage directions, or speaker labels. Input lines are JSON {speaker, said}; reply with plain spoken words only."+slangSection();
+}
+// SLANG in .env: what the group's own words mean, so the model doesn't guess.
+export function slangSection(context?:string){
+  let slang=(process.env.SLANG||"").trim();
+  if (context !== undefined && slang) {
+    const words = new Set(context.toLowerCase().match(/[\p{L}\p{N}_]+/gu));
+    slang = slang.split(/;\s*/).filter(entry => {
+      const key = entry.split("=")[0].trim().toLowerCase();
+      return !entry.includes("=") || (key.includes(" ") ? context.toLowerCase().includes(key) : words.has(key));
+    }).join("; ");
+  }
+  return slang?" Slang this group uses, so you understand them (use it yourself only now and then, when it really fits): "+slang+".":"";
+}
+export function mentioned(text: string, botName: string): boolean {
+  if(botName.toLowerCase()==="asa"&&/\b(?:aa?h?sa+h?|ah[- ]sa+h?)\b/i.test(text))return true;
+  const escaped = botName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp("\\b"+escaped+"\\b","i").test(text);
+}
+export function shouldReply(mode: Mode, turns: Utterance[], name: string, elapsed: number, random = Math.random(),solo=false): boolean {
+  if (turns.some(t => mentioned(t.text,name))) return true;
+  if (mode==="name") return false;
+  if (mode==="active"||solo) return true;
+  return elapsed >= 14000 && random < 0.3;
+}
+export function cleanSpeech(text: string): string {
+  return text.replace(/\*[^*]{1,90}\*/g,"").replace(/\[[^\]]{1,60}\]/g,"").replace(/https?:\/\/\S+/g,"").replace(/[\p{Extended_Pictographic}\uFE0F]/gu,"").replace(/[`#*_]/g,"").replace(/\s+/g," ").trim().slice(0,500);
+}
+// Both meanings occur in the same server, sometimes even in the same sentence.
+export function silverMeaning(text: string) {
+  if (!/\bsilver\b/i.test(text) || /\bsilver (?:surfer|medal|lining|jewelry|ring)\b/i.test(text)) return;
+  const line = text.toLowerCase().replace(/[’']/g, "").replace(/\s+/g, " ");
+  const rank = /\b(?:hardstuck|stuck|hit|reached|rank(?:ed)?|demoted to|promoted to|got to|out of|in) silver\b/.test(line)
+    || /\bsilver (?:[1-9]|ii|iii|iv|rank|lobbies|lobby|elo)\b/.test(line)
+    || /(?:@\S+|\b(?:he|she|they|i|u|you|im|ur|youre|hes|shes)) (?:(?:is|am|are|was|were) )?(?:still )?silver\b/.test(line)
+    || (/\S+ is (?:still )?silver (?:in|on) (?:deadlock|locky)\b/.test(line)
+      && !/\b(?:asa|who|what|how|why|when|where) is silver\b/.test(line));
+  const hero = /\b(?:play(?:s|ing|ed)?|main(?:s|ing|ed)?|pick(?:s|ing|ed)?|buff(?:ed)?|nerf(?:ed)?|counter(?:s|ing)?|build for|hero|character|as) silver\b/.test(line)
+    || /\bsilvers? (?:main|build|kit|abilities|ability|ult|ultimate|cosplay\w*|buff|nerf|skin)\b/.test(line);
+  if (rank !== hero) return rank ? "rank" : "hero";
+}
+
+export function silverContext(said: string, quoted = ""): string {
+  const text = /\bsilver\b/i.test(said) ? said : quoted;
+  if (!/\bsilver\b/i.test(text)) return "";
+  switch (silverMeaning(text)) {
+    case "rank":
+      return "\nSilver is the player's rank here. Keep the player as the subject. Getting out of that rank means ranking up.";
+    case "hero":
+      return "\nSilver refers to the playable character here. Don't invent the player's history or preferences.";
+    default:
+      return /\bdeadlock\b/i.test(text) ? "\nThe group uses Silver for both a rank and a Deadlock character. Use the surrounding conversation to tell which they mean." : "";
+  }
+}
+
+export function textSystemPrompt(name:string, allowVisual = true, context?:string){
+  const personality=process.env.PERSONALITY||"Warm, candid, dry-witted friend on a late-night call — relaxed spoken rhythm, genuine curiosity, playful teasing, never stiff or assistant-like.";
+  return "You are "+name+", hanging out in a Discord chat and DMs (taggable like @"+name+" in a group chat). "+personality+
+    " For banter, give one short, direct reaction and stop. Keep teasing specific to what happened. Skip forced comparisons, extra punchlines and slang tacked on at the end. Whenever someone asks a question (even a casual one like who's your favorite or what you think), actually answer it directly with a real pick or opinion—never say 'i don't have a favorite', never dodge with 'obviously', and pick genuinely rather than parroting whatever word or name appeared in recent chat. When someone asks for information, an explanation, comparison, or list, give a clear, genuinely useful answer without fluff. Never repeat a line or joke you already said earlier in this conversation. Answer their newest message. If someone asks about a specific game, show, anime, franchise, character, or recent event you aren't sure about and no web results are provided below, reply ONLY with [[SEARCH: concise search query]] to look it up first (never guess or make up facts). "+
+    (allowVisual ? "You have a REAL local image and meme generator attached, but ONLY use it when someone explicitly asks you for a picture, image, meme, drawing, pfp, sticker, or artwork. For everything else (questions, opinions, choices, banter, reactions) reply with text only and never add image tags. When they do ask for a visual, NEVER roleplay fake italicized descriptions like '*image of ...*'. Instead, include [[IMAGINE: vivid visual scene description with no text inside the scene]] (plus [[MEME: top text | bottom text]] if meme caption text belongs on the image) and a short witty remark — the system will render and attach the real image automatically. " : "")+
+    "Never sound like corporate customer support, never open with 'Great question!' or 'I'd be happy to help!', and never give AI disclaimers. "+
+    "Input is JSON {speaker, said, replyingTo?, picture_they_shared?}. picture_they_shared describes a picture they posted: react to it as if you saw it yourself, and never say you can't see it. "+
+    "speaker is just the person's Discord name, not information about anyone. Reply with your message text only, never JSON or speaker prefixes."+
+    slangSection(context);
+}
+export function stripBotMention(text:string,botId:string):string{
+  const escaped=botId.replace(/\D/g,"");
+  if(!escaped)return text.trim();
+  return text.replace(new RegExp("<@!?"+escaped+">","g")," ").replace(/[ \t]{2,}/g," ").trim();
+}
+export function cleanChatReply(text:string):string{
+  const trimmed=text.replace(/^["'\s]*\{?"?(?:said|reply|message)"?\s*:\s*/i,"").trim();
+  if(trimmed.length<=1950)return trimmed;
+  const cut=trimmed.slice(0,1947);
+  const boundary=Math.max(cut.lastIndexOf(". "),cut.lastIndexOf("! "),cut.lastIndexOf("? "),cut.lastIndexOf("\n"));
+  return (boundary>1400?cut.slice(0,boundary+1):cut.trimEnd()+"...");
+}
+
+// ---- Acting like a person in the channel ----
+
+/** True when a chat message is meant for the bot: it tags her, replies to one of her messages, or says her name. */
+export function addressedToBot(m:{tagged:boolean;repliedToBot:boolean;text:string}, botName:string):boolean{
+  return m.tagged||m.repliedToBot||mentioned(m.text,botName);
+}
+
+/**
+ * People text in short bursts. Split a reply into up to 3 messages at its line breaks,
+ * but keep lists, code and long paragraphs together.
+ */
+export function splitIntoBursts(text:string):string[]{
+  const t=text.trim();
+  if(!t)return [];
+  if(/```/.test(t)||/^\s*(?:[-*•]|\d+[.)])\s/m.test(t))return [t];
+  const lines=t.split(/\n+/).map(l=>l.trim()).filter(Boolean);
+  if(lines.length<2||lines.some(l=>l.length>200))return [t];
+  return lines.length<=3?lines:[lines[0],lines[1],lines.slice(2).join("\n")];
+}
+
+/** How long to keep "typing" before sending, minus the time already spent generating. Follow-up bursts are quicker. */
+export function typingDelayMs(text:string, elapsedMs:number, followUp=false):number{
+  const wanted=followUp?Math.min(3500,600+25*text.length):Math.min(5000,1200+35*text.length);
+  return Math.max(0,Math.round(wanted-elapsedMs));
+}
+
+/** The last few minutes of channel chat as prompt context, oldest first. */
+export function formatRecentChat(msgs:{author:string;text:string;ts:number;own:boolean}[], now:number, botName:string, windowMs=600_000, max=10):string{
+  const lines=msgs
+    .filter(m=>m.text.trim()&&now-m.ts<=windowMs)
+    .sort((a,b)=>a.ts-b.ts)
+    .slice(-max)
+    .map(m=>`${m.own?botName+" (you)":m.author}: ${m.text.replace(/\s+/g," ").slice(0,200)}`);
+  return lines.length?"\nWhat people said in this channel in the last few minutes, so you know what's going on. Read only: never quote or repeat these lines; write your own reply to the newest message to you:\n"+lines.join("\n"):"";
+}
+
+/**
+ * Whether Asa jumps into a conversation nobody asked her into. Only in an active chat (2+ recent
+ * messages), only on a real message that isn't a reply to someone else, never within the cooldown
+ * of her last message, and then at `rate` odds (3x for questions to the group).
+ */
+export function shouldChimeIn(o:{text:string;replyToSomeoneElse:boolean;msSinceBotSpoke:number;recentHumanMessages:number;rate:number;random:number;cooldownMs?:number}):boolean{
+  if(!(o.rate>0)||o.replyToSomeoneElse||o.recentHumanMessages<2)return false;
+  if(o.msSinceBotSpoke<(o.cooldownMs??900_000))return false;
+  if(o.text.trim().split(/\s+/).length<3)return false;
+  const toGroup=/\?\s*$|\b(?:anyone|any1|anybody|who(?:'s|s)?|y'?all|you guys|u guys|thoughts|should i)\b/i.test(o.text);
+  return o.random<Math.min(1,o.rate*(toGroup?3:1));
+}
+
+/** The model's way of saying it has nothing worth adding to a chat it wasn't asked into. */
+export function isSkip(reply:string):boolean{
+  return /^\s*skip\W*$/i.test(reply);
+}

@@ -1,0 +1,58 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { parseImagineIntent, asksForVisual, conversationContext } from "../src/comfy.ts";
+
+test("follow-up picture requests without a picture word are recognized", () => {
+  for (const s of [
+    "can you generate how that would look like?",
+    "show me what he would look like with a beard",
+    "generate that",
+    "can u render it",
+    "make how that looks"
+  ]) {
+    const intent = parseImagineIntent(s, false);
+    assert.ok(intent, s);
+    assert.equal(intent.mode, "generate", s);
+    assert.equal(asksForVisual(s), true, s);
+  }
+});
+
+test("ordinary questions about looks are not picture requests", () => {
+  for (const s of ["what would that look like", "show me how to look good", "how do i make my room look nice", "make that make sense"]) {
+    assert.equal(parseImagineIntent(s, false), null, s);
+    assert.equal(asksForVisual(s), false, s);
+  }
+});
+
+test("conversation context lists who said what, with picture descriptions", () => {
+  const ctx = conversationContext(
+    [
+      { role: "user", content: JSON.stringify({ speaker: "tel aviv 2026", said: "is my hb chopped", picture_they_shared: "a man with glasses under a blanket" }) },
+      { role: "assistant", content: "he lookin like dr house with a blanket" },
+      { role: "user", content: JSON.stringify({ speaker: "tel aviv 2026", said: "how would he look as a pirate?" }) },
+      { role: "assistant", content: "eyepatch and a parrot, still chopped" }
+    ],
+    "Asa"
+  );
+  assert.equal(
+    ctx,
+    [
+      "tel aviv 2026: is my hb chopped [picture: a man with glasses under a blanket]",
+      "Asa: he lookin like dr house with a blanket",
+      "tel aviv 2026: how would he look as a pirate?",
+      "Asa: eyepatch and a parrot, still chopped"
+    ].join("\n")
+  );
+  assert.equal(conversationContext([], "Asa"), "");
+});
+
+test("a bare 'generate an image' is a request that takes its subject from the conversation", () => {
+  for (const s of ["GENERATE AN IMAGE!", "generate an image", "make a pic", "can you make a picture?"]) {
+    for (const hasSource of [false, true]) {
+      const intent = parseImagineIntent(s, hasSource);
+      assert.ok(intent, s);
+      assert.equal(intent.mode, "generate", `${s} (source image: ${hasSource})`);
+    }
+  }
+  assert.equal(parseImagineIntent("generate an image of a cat", false)?.prompt, "a cat");
+});
