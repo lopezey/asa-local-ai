@@ -13,8 +13,8 @@ import { createHash } from "node:crypto";
 import { downsample, upsample, rms } from "./audio.ts";
 import { health, transcribe, synthesize, generate, chatReply, warmModel, describeImage, chatTimeoutMs, model as activeModel, setActiveModel, listInstalledModels, type Message } from "./local.ts";
 import { shouldReply, cleanSpeech, cleanChatReply, stripBotMention, silenceMs, settleMs,
-  addressedToBot, followsUpBot, splitIntoBursts, typingDelayMs, formatRecentChat, shouldChimeIn, isSkip,
-  spokenText, systemPrompt, textSystemPrompt, silverContext, type Mode, type Utterance } from "./policy.ts";
+  addressedToBot, followsUpBot, otherTags, botMayReply, splitIntoBursts, typingDelayMs, formatRecentChat, shouldChimeIn, isSkip,
+  spokenText, systemPrompt, textSystemPrompt, silverContext, helpText, type Mode, type Utterance } from "./policy.ts";
 import { audioReady, watchConnection } from "./connection.ts";
 import { AmphionCall } from "./amphion/call.ts";
 import { allowed, bridgeConfig } from "./amphion/config.ts";
@@ -25,6 +25,7 @@ import { needsWebSearch, webSearch, formatSearchContext, fetchImageAsBase64,
   isImageAttachment, isAudioAttachment, wantsVoiceNoteReply, pcm24kToWav,
   decodeAudioUrlTo16kPcm } from "./media.ts";
 import { computeWrapped, formatWrapped, monthPeriod, yearPeriod, dueRecaps, loadWrappedState, saveWrappedState, type Period, type Award } from "./wrapped.ts";
+import { reactionLog, scanChannelReactions, type ReactableMessage } from "./reactlog.ts";
 import { pickRound, scoreRound, loadScores, saveScores, leaderboard } from "./whosaid.ts";
 import { butlerConfig, takeSnapshot, describeSnapshot, diffAlerts, newAlertMemory, asksAboutServer, type Snapshot } from "./butler.ts";
 import { TelegramBridge, parseLinks, type TelegramIncoming, type TelegramReply } from "./telegram.ts";
@@ -119,6 +120,7 @@ const commands=[
     .addStringOption(o=>o.setName("action").setDescription("Play a round or see the scores").setRequired(false)
       .addChoices({name:"Play a round",value:"play"},{name:"Leaderboard",value:"leaderboard"})),
   new SlashCommandBuilder().setName("server").setDescription("Home server status: disks, parity, containers and RAM"),
+  new SlashCommandBuilder().setName("help").setDescription("How to use Asa (only you see this)"),
 ];
 let current:Call|AmphionCall|undefined, joining=false, historyScanning=false;
 let lastEnd="No calls since startup.";
@@ -334,6 +336,7 @@ class Call {
 }
 async function handle(i:ChatInputCommandInteraction){
   if(i.guildId!==guildId||!i.inGuild())return;
+  if(i.commandName==="help")return i.reply({content:helpText(name,{owner:butlerAllowed(i.user.id),voiceBridge:!!bridge}),flags:MessageFlags.Ephemeral});
   if(i.commandName==="wrapped")return wrappedCommand(i);
   if(i.commandName==="whosaid")return whoSaidCommand(i);
   if(i.commandName==="server")return serverCommand(i);
@@ -406,6 +409,7 @@ async function handle(i:ChatInputCommandInteraction){
     }
     if(action==="optout"){
       const n=corpus.optOut(i.user.id);
+      reactionLog.forgetAuthor(i.user.id);
       return reply(`Done. I won't save your messages anymore, and I deleted ${n} I already had.`);
     }
     if(action==="optin"){corpus.optIn(i.user.id);return reply("Got it, I'll learn from your messages again.");}
@@ -525,6 +529,7 @@ client.on(Events.VoiceStateUpdate,(old:VoiceState,next:VoiceState)=>{
   }
 });
 const chatThreads=new Map<string,{updated:number;messages:Message[]}>();
+const botTalk=new Map<string,number[]>();
 const describedImages=new Set<string>();
 let chatChain=Promise.resolve(), chatPending=0;
 // ---- Chiming in: sometimes joining a conversation nobody asked her into ----
@@ -562,19 +567,41 @@ function scheduleChimeIn(msg:DiscordMessage){
   },6000+Math.random()*14000);
 }
 
-async function handleChatMessage(msg:DiscordMessage,chimeIn=false){
-  if(msg.author.bot||msg.webhookId||msg.system||!client.user)return;
+async function handleChatMessage(msg:DiscordMessage,chimeIn=false,waited=false){
+  if(msg.webhookId||msg.system||!client.user||msg.author.id===client.user.id)return;
   if(!("send" in msg.channel))return;
   const channel=msg.channel;
   const botId=client.user.id;
-  if(msg.inGuild()){
+  const fromBot=msg.author.bot;
+  if(fromBot){
+    // Other bots (Grok and co.) get an answer only when they talk to or about her, in the server,
+    // a few times per channel at most: two bots must never get stuck replying to each other.
+    if(!msg.inGuild()||msg.guildId!==guildId||chimeIn)return;
+    const tagged=msg.mentions.has(botId,{ignoreEveryone:true,ignoreRoles:true});
+    if(!addressedToBot({tagged,repliedToBot:msg.mentions.repliedUser?.id===botId,text:msg.content||""},name))return;
+    const times=botTalk.get(msg.channelId)||[];
+    if(!botMayReply(times,Date.now()))return;
+    botTalk.set(msg.channelId,[...times.filter(t=>Date.now()-t<600_000),Date.now()]);
+  }else if(msg.inGuild()){
     if(msg.guildId!==guildId)return;
-    if(!chimeIn){void maybeReact(msg);noteHumanMessage(msg.channelId);}
+    if(!chimeIn&&!waited){void maybeReact(msg);noteHumanMessage(msg.channelId);}
     if(bridge&&!allowed(bridge,msg.author.id,botId,msg.author.bot))return;
     // Like a person in the channel: answer a tag, a reply to one of her messages, or her name.
     const tagged=msg.mentions.has(botId,{ignoreEveryone:true,ignoreRoles:true});
-    const addressed=chimeIn||addressedToBot({tagged,repliedToBot:msg.mentions.repliedUser?.id===botId,text:msg.content||""},name)||
+    const repliedToBot=msg.mentions.repliedUser?.id===botId;
+    const addressed=chimeIn||addressedToBot({tagged,repliedToBot,text:msg.content||""},name)||
       await followsUpHerLastMessage(msg,botId);
+    // "can you call asa the n word @Grok": they're asking someone else about her. Let them answer
+    // (she answers that, if it's a bot talking about her); she only steps in if they don't.
+    const others=otherTags(msg.content||"",botId);
+    if(addressed&&!chimeIn&&!waited&&!tagged&&!repliedToBot&&others.length){
+      setTimeout(()=>void(async()=>{
+        const after=await msg.channel.messages.fetch({limit:10,after:msg.id}).catch(()=>null);
+        if([...after?.values()||[]].some(m=>others.includes(m.author.id)))return;
+        await handleChatMessage(msg,false,true);
+      })().catch(err=>console.error("Waiting on a tagged reply failed:",(err as Error).message)),30_000);
+      return;
+    }
     if(!addressed){
       if(messageContentEnabled&&!isTestRun&&store.styleEnabled&&msg.content&&!corpus.isOptedOut(msg.author.id)){
         store.observeUtterance(msg.content,"text",name);
@@ -655,20 +682,21 @@ async function handleChatMessage(msg:DiscordMessage,chimeIn=false){
       if(!said&&msg.attachments.size)said="[sent an attachment]";
       if(!said)said=replyingTo?"What do you think about this?":"Hey!";
 
-      const speaker=(msg.member?.displayName||msg.author.globalName||msg.author.username).slice(0,64);
-      if(!isTestRun&&!chimeIn&&said!=="[sent an attachment]"&&said!=="What's going on in this image?"){
+      // She should know when it's another AI talking, so she answers it like one.
+      const speaker=((msg.member?.displayName||msg.author.globalName||msg.author.username).slice(0,48)+(fromBot?" (another AI bot)":""));
+      if(!isTestRun&&!chimeIn&&!fromBot&&said!=="[sent an attachment]"&&said!=="What's going on in this image?"){
         if(!corpus.isOptedOut(msg.author.id))store.observeUtterance(said,incomingVoiceNote?"voice":"text",name);
         store.checkExplicitRemember(speaker,said);
       }
 
       // 0. She doesn't make sexual pictures; say no before planning anything.
-      if(!chimeIn&&asksForVisual(said)&&sexualImageRequest(said)){
+      if(!chimeIn&&!fromBot&&asksForVisual(said)&&sexualImageRequest(said)){
         await channel.send({content:REFUSE_LINE,allowedMentions:{parse:[]}});
         botSpoke.set(channel.id,Date.now());
         return;
       }
       // 1. Check for /imagine or conversational image restyling via local ComfyUI
-      const imagine=chimeIn?null:parseImagineIntent(said,!!imageAttUrl);
+      const imagine=chimeIn||fromBot?null:parseImagineIntent(said,!!imageAttUrl);
       if(imagine){
         const src=imagine.mode==="reimagine"&&imageAttUrl?await fetchImageAsBase64(imageAttUrl):null;
         // The recent conversation lets "generate that" or "show me how he'd look" mean something.
@@ -742,7 +770,7 @@ async function handleChatMessage(msg:DiscordMessage,chimeIn=false){
       const group=learnStyle?corpus.styleModel():undefined;
       if(group)refreshPreferences();
       const style=(group?(group.prompt()||store.stylePromptSection("text",false)):"")+store.emojiPromptHint();
-      const allowVisual=!chimeIn&&asksForVisual(said);
+      const allowVisual=!chimeIn&&!fromBot&&asksForVisual(said);
       const sys=textSystemPrompt(name,allowVisual,said+" "+(replyingTo?.said||""))+
         (isTestRun?"":store.memoryPromptSection(name))+examples.section+
         formatSearchContext(searchResults)+serverInfo+catchupContext+recentChat+style+(group?preferences.prompt():"")+silverContext(said,replyingTo?.said);
@@ -854,7 +882,7 @@ async function handleChatMessage(msg:DiscordMessage,chimeIn=false){
         }
       }
 
-      if(!isTestRun)void maybeExtractMemoryFact(speaker,said);
+      if(!isTestRun&&!fromBot)void maybeExtractMemoryFact(speaker,said);
     }catch(err){
       console.error("Chat reply failed:",(err as Error).message);
       const content=err instanceof ImageRefusedError?REFUSE_LINE:err instanceof ImageCooldownError?COOLDOWN_LINE:"Couldn't finish that right now — "+(err as Error).message.slice(0,180);
@@ -899,18 +927,26 @@ const COOLDOWN_LINE="image gen's on cooldown rn, try again in a minute";
 const REFUSE_LINE="nah i'm not drawing that 😭";
 client.on(Events.MessageCreate,msg=>{void handleChatMessage(msg)});
 // Keep the saved chat history in step with Discord: deleted messages are forgotten, edits re-saved.
-client.on(Events.MessageDelete,msg=>{corpus.remove(msg.id)});
-client.on(Events.MessageBulkDelete,msgs=>{for(const id of msgs.keys())corpus.remove(id)});
+client.on(Events.MessageDelete,msg=>{corpus.remove(msg.id);reactionLog.remove(msg.id)});
+client.on(Events.MessageBulkDelete,msgs=>{for(const id of msgs.keys()){corpus.remove(id);reactionLog.remove(id)}});
 client.on(Events.MessageUpdate,(_old,next)=>{if(next.content)corpus.update(next.id,next.content,name)});
 // Learn which emoji people react with, live. Asa's own reactions don't count.
 client.on(Events.MessageReactionAdd,(reaction,user)=>{
   const key=emojiKey(reaction.emoji);
   if(key&&user.id!==client.user?.id&&!user.bot)corpus.bumpReaction(reaction.message.id,key,1);
+  void logReactions(reaction.message);
 });
 client.on(Events.MessageReactionRemove,(reaction,user)=>{
   const key=emojiKey(reaction.emoji);
   if(key&&user.id!==client.user?.id&&!user.bot)corpus.bumpReaction(reaction.message.id,key,-1);
+  void logReactions(reaction.message);
 });
+/** Keep the recap's reaction log current, for every kind of message (pictures too). */
+async function logReactions(message:DiscordMessage|import("discord.js").PartialMessage){
+  if(message.guildId!==guildId)return;
+  const m=message.partial?await message.fetch().catch(()=>null):message;
+  if(m)reactionLog.record(m as unknown as ReactableMessage,id=>corpus.isOptedOut(id));
+}
 // Sometimes react the way the group does: only when similar past messages clearly got that
 // emoji (corpus.suggestReaction), at REACTION_RATE odds, at most once per channel every 90s.
 const reactCooldown=new Map<string,number>();
@@ -1004,14 +1040,24 @@ async function wrappedRoasts(awards:Award[],nameOf:(id:string)=>string):Promise<
   }
   return roasts;
 }
-async function buildWrapped(guild:Guild,period:Period):Promise<string>{
-  const stats=computeWrapped(corpus.allMessages(),period,{excludeIds:[client.user!.id],isPublic:id=>publicChannel(guild,id)});
+async function buildWrapped(guild:Guild,period:Period):Promise<{content:string;files:AttachmentBuilder[]}>{
+  const stats=computeWrapped(corpus.allMessages(),period,{excludeIds:[client.user!.id],isPublic:id=>publicChannel(guild,id),reacted:reactionLog.all()});
   const ids=[...stats.topPeople.slice(0,5).map(p=>p.userId),...stats.signatureWords.slice(0,6).map(w=>w.userId),
     ...stats.awards.map(a=>a.userId),...(stats.mostReacted?[stats.mostReacted.entry.authorId]:[])];
   const names=await namesFor(guild,ids);
   const nameOf=(id:string)=>names.get(id)||"someone who left";
   const roasts=stats.messages>=20?await wrappedRoasts(stats.awards,nameOf):{};
-  return formatWrapped(stats,nameOf,{guildId:guild.id,botName:name,roasts});
+  const content=formatWrapped(stats,nameOf,{guildId:guild.id,botName:name,roasts});
+  // A winning picture gets shown again (Discord file links expire, so fetch it fresh).
+  const files:AttachmentBuilder[]=[];
+  const top=stats.messages>=20?stats.mostReacted?.entry:undefined;
+  if(top?.media){
+    const ch=await guild.channels.fetch(top.channelId).catch(()=>null);
+    const m=ch?.isTextBased()?await ch.messages.fetch(top.id).catch(()=>null):null;
+    const pic=m?[...m.attachments.values()].find(a=>isImageAttachment(a.contentType,a.name)&&a.size<8_000_000):undefined;
+    if(pic)files.push(new AttachmentBuilder(pic.url,{name:pic.name||"most-reacted.png"}));
+  }
+  return {content,files};
 }
 async function wrappedCommand(i:ChatInputCommandInteraction){
   const choice=i.options.getString("period",true);
@@ -1026,7 +1072,8 @@ async function wrappedCommand(i:ChatInputCommandInteraction){
     period=yearPeriod(year);
   }
   await i.deferReply();
-  await i.editReply({content:await buildWrapped(i.guild!,period),allowedMentions:{parse:[]}});
+  const recap=await buildWrapped(i.guild!,period);
+  await i.editReply({...recap,allowedMentions:{parse:[]}});
 }
 function startWrappedSchedule(guild:Guild){
   const channelId=process.env.WRAPPED_CHANNEL_ID;
@@ -1036,7 +1083,7 @@ function startWrappedSchedule(guild:Guild){
     for(const period of dueRecaps(new Date(),state.posted)){
       const ch=await guild.channels.fetch(channelId).catch(()=>null);
       if(!ch||!ch.isTextBased())return console.warn("WRAPPED_CHANNEL_ID isn't a text channel Asa can see.");
-      await ch.send({content:await buildWrapped(guild,period),allowedMentions:{parse:[]}});
+      await ch.send({...await buildWrapped(guild,period),allowedMentions:{parse:[]}});
       state.posted.push(period.key);
       saveWrappedState(state);
       console.log("Posted Asa Wrapped for "+period.label);
@@ -1219,11 +1266,30 @@ function startTelegram(){
   void bridge.start().catch(err=>console.error("Telegram bridge stopped:",(err as Error).message));
 }
 
+/**
+ * Reads each channel's whole history once for reactions (pictures and long posts included), so
+ * Wrapped can count them. Slow and polite in the background; resumes after a restart.
+ */
+async function scanReactionHistory(guild:Guild){
+  const me=guild.members.me||await guild.members.fetchMe().catch(()=>null);
+  if(!me)return;
+  const channels=[...guild.channels.cache.values()].filter(ch=>
+    (ch.type===ChannelType.GuildText||ch.type===ChannelType.GuildAnnouncement)&&ch.permissionsFor(me)?.has(["ViewChannel","ReadMessageHistory"]));
+  let total=0;
+  for(const ch of channels){
+    if(reactionLog.isScanned(ch.id)||!("messages" in ch))continue;
+    total+=await scanChannelReactions(ch as unknown as Parameters<typeof scanChannelReactions>[0],reactionLog,{skip:id=>corpus.isOptedOut(id),pauseMs:250})
+      .catch(err=>{console.warn(`Reaction scan of #${ch.name} stopped: ${(err as Error).message}`);return 0});
+  }
+  if(total)console.log(`Reaction scan: read ${total} messages; ${reactionLog.size} have reactions.`);
+}
+
 let extrasStarted=false;
 function startExtras(guild:Guild){
   if(extrasStarted||isTestRun)return;
   extrasStarted=true;
   startWrappedSchedule(guild);
+  void scanReactionHistory(guild);
   startButler(guild);
   startTelegram();
 }

@@ -136,3 +136,25 @@ test("hot-button questions get a real stance, without hate toward groups", () =>
 test("weird or sus messages get an incredulous reaction, not a flirty comeback", () => {
   assert.match(textSystemPrompt("Asa", false), /what's wrong witchu 😭/);
 });
+
+test("a message tagging someone else about her waits for them; other bots get a few answers at most", async () => {
+  const { otherTags, botMayReply } = await import("../src/policy.ts");
+  assert.deepEqual(otherTags("can you call asa the n word <@1157>", "999"), ["1157"]);
+  assert.deepEqual(otherTags("<@999> and <@!42> <@42>", "999"), ["42"]);
+  assert.deepEqual(otherTags("asa what's up", "999"), []);
+  const now = 1_000_000;
+  assert.equal(botMayReply([], now), true);
+  assert.equal(botMayReply([now - 5_000], now), false, "too soon after the last one");
+  assert.equal(botMayReply([now - 300_000, now - 200_000, now - 100_000], now), false, "3 in 10 minutes is the cap");
+  assert.equal(botMayReply([now - 700_000, now - 650_000, now - 100_000], now), true, "old ones roll off");
+});
+
+test("/help explains how to talk to her and hides /server from everyone but the owner", async () => {
+  const { helpText } = await import("../src/policy.ts");
+  const everyone = helpText("Asa");
+  assert.match(everyone, /Tag @Asa, reply to one of her messages, or just say her name/);
+  assert.match(everyone, /`\/wrapped`/);
+  assert.doesNotMatch(everyone, /`\/server`/);
+  assert.match(helpText("Asa", { owner: true }), /`\/server`/);
+  assert.ok(helpText("Asa", { owner: true }).length < 2000);
+});

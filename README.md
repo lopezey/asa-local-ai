@@ -10,7 +10,7 @@
     <img src="https://img.shields.io/badge/Python-3.11-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python 3.11" />
     <img src="https://img.shields.io/badge/.NET-8_Tray_App-512BD4?style=flat-square&logo=dotnet&logoColor=white" alt=".NET 8" />
     <img src="https://img.shields.io/badge/Docker-GHCR_CPU_%26_GPU-2496ED?style=flat-square&logo=docker&logoColor=white" alt="Docker" />
-    <img src="https://img.shields.io/badge/Tests-86_Passing-2ea44f?style=flat-square" alt="86 Tests Passing" />
+    <img src="https://img.shields.io/badge/Tests-91_Passing-2ea44f?style=flat-square" alt="91 Tests Passing" />
   </p>
 
   <p>
@@ -84,7 +84,7 @@ flowchart LR
 │   ├── launcher/             # .NET 8 Windows tray app (Asa.csproj, Program.cs, asa.ico)
 │   ├── tools/                # Style training, backfill, meme captioning & voice ref scripts
 │   ├── Dockerfile            # Single-container Linux image (:cpu & :latest)
-│   └── tests/                # 86 automated unit & integration tests
+│   └── tests/                # 91 automated unit & integration tests
 ├── docker-compose.yml        # Multi-service Docker Compose setup
 ├── Start Asa.cmd             # Windows direct launcher
 ├── Train Asa.cmd             # Launch local style trainer UI
@@ -112,6 +112,7 @@ flowchart LR
 | `/wrapped` | Asa Wrapped for last month, this month, this year, or any past year |
 | `/whosaid` | Play a round of Who Said It?, or show the leaderboard |
 | `/server` | Home server status: disks, parity, containers and RAM (owner only) |
+| `/help` | How to talk to Asa and what each command does (only you see it) |
 
 ---
 

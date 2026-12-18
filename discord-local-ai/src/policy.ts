@@ -104,6 +104,20 @@ export function addressedToBot(m:{tagged:boolean;repliedToBot:boolean;text:strin
   return m.tagged||m.repliedToBot||mentioned(m.text,botName);
 }
 
+/** People or bots @tagged in a message's text, other than her ("<@123>" or "<@!123>"). */
+export function otherTags(content:string, botId:string):string[]{
+  return [...new Set([...content.matchAll(/<@!?(\d+)>/g)].map(m=>m[1]).filter(id=>id!==botId))];
+}
+
+/**
+ * Whether she may answer another bot now. At most `max` answers per channel in 10 minutes and
+ * 20 seconds apart, so two bots can never keep replying to each other.
+ */
+export function botMayReply(times:number[], now:number, max=3):boolean{
+  const recent=times.filter(t=>now-t<600_000);
+  return recent.length<max&&(!recent.length||now-recent[recent.length-1]>=20_000);
+}
+
 // "so is that a yes or no", "wait why", "u sure?": a push-back on what was just said.
 const FOLLOW_UP=/^(?:so|but|wait|why|how|what|wdym|huh|explain|elaborate|really|fr|for\s+real|u\s+sure|you\s+sure|is\s+that|are\s+you|r\s+u|then)\b|\?\s*$|\byes\s+or\s+no\b/i;
 
@@ -162,3 +176,29 @@ export function shouldChimeIn(o:{text:string;replyToSomeoneElse:boolean;msSinceB
 export function isSkip(reply:string):boolean{
   return /^\s*skip\W*$/i.test(reply);
 }
+
+/** The private /help text. Owner-only commands are listed only for the server owner. */
+export function helpText(botName:string, opts:{owner?:boolean; voiceBridge?:boolean}={}):string{
+  const n=botName;
+  const lines=[
+    `**How to talk to ${n}**`,
+    `- Tag @${n}, reply to one of her messages, or just say her name.`,
+    "- DM her for a one-on-one chat. Voice notes and pictures work too.",
+    "- Ask for a picture or meme in plain words (\"draw a frog in a hoodie\"), or send a picture and ask her to restyle it.",
+    "- Tell her \"remember that ...\" and she'll keep it in mind.",
+    "",
+    "**Commands**",
+    "`/imagine` make a picture, or restyle one you attach",
+    "`/wrapped` a recap of the chat: last month, this month, this year, or a past year",
+    "`/whosaid` guess who wrote a real line from the chat (`action:Leaderboard` for scores)",
+    "`/memory` see, add or delete what she remembers",
+    "`/style` her chat style, and `Opt out` if you don't want her learning from your messages",
+    ...(opts.voiceBridge?[]:["`/join` and `/leave` bring her into your voice channel or kick her out","`/voice` and `/mode` change her voice and how much she talks in calls"]),
+    "`/ask` have her say something out loud in the call",
+    "`/model` see or switch the AI model she runs on",
+    "`/status` what she's doing right now",
+    ...(opts.owner?["`/server` home server status: disks, parity, containers and RAM (only you see this one)"]:[])
+  ];
+  return lines.join("\n");
+}
+

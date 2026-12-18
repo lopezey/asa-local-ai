@@ -5,6 +5,10 @@ import { pickRound, scoreRound, guessable, leaderboard } from "../src/whosaid.ts
 import { parseIni, disksFromIni, parityFromIni, containerFromDocker, diffAlerts, newAlertMemory, asksAboutServer, describeSnapshot, type Snapshot } from "../src/butler.ts";
 import { parseLinks, pickAttachments } from "../src/telegram.ts";
 import type { CorpusEntry } from "../src/corpus.ts";
+import { ReactionLog, scanChannelReactions, type ReactableMessage } from "../src/reactlog.ts";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 const day = (y: number, m: number, d: number, h = 15) => new Date(y, m - 1, d, h).getTime();
 let n = 0;
@@ -150,4 +154,56 @@ test("telegram picks voice notes and the biggest picture that fits", () => {
   assert.equal(pickAttachments({ chat, document: { file_id: "d", mime_type: "image/png" } }).photoId, "d");
   assert.equal(pickAttachments({ chat, document: { file_id: "d", mime_type: "application/pdf" } }).photoId, undefined);
   assert.equal(pickAttachments({ chat, audio: { file_id: "a", mime_type: "audio/mpeg" } }).voiceId, undefined, "mp3 can't be decoded");
+});
+
+const discordMsg = (id: string, authorId: string, content: string, reactions: Record<string, number>, opts: { bot?: boolean; pics?: number; ts?: number } = {}): ReactableMessage => ({
+  id, channelId: "c1", author: { id: authorId, bot: !!opts.bot }, content, createdTimestamp: opts.ts ?? day(2026, 8, 13, 18),
+  attachments: { size: opts.pics ?? 0 },
+  reactions: { cache: { values: () => Object.entries(reactions).map(([name, count]) => ({ emoji: { id: null, name }, count })) } }
+});
+
+test("the reaction log keeps picture posts, skips bots and opted-out people, and drops cleared reactions", () => {
+  const log = new ReactionLog(join(mkdtempSync(join(tmpdir(), "asa-react-")), "reactions.json"));
+  log.record(discordMsg("1", "tel", "", { "😭": 3 }, { pics: 1 }));
+  log.record(discordMsg("2", "tel", "i got too much free time", { "😭": 2 }));
+  log.record(discordMsg("3", "grok", "roast", { "😭": 9 }, { bot: true }));
+  log.record(discordMsg("4", "quiet", "hi", { "👍": 5 }), id => id === "quiet");
+  assert.deepEqual(log.all().map(m => m.id).sort(), ["1", "2"]);
+  assert.equal(log.all().find(m => m.id === "1")!.media, true);
+  log.record(discordMsg("2", "tel", "i got too much free time", {}));
+  assert.deepEqual(log.all().map(m => m.id), ["1"]);
+  log.flush();
+});
+
+test("wrapped crowns a picture with more reactions than any text message", () => {
+  const log = new ReactionLog(join(mkdtempSync(join(tmpdir(), "asa-react-")), "reactions.json"));
+  log.record(discordMsg("pic", "tel", "", { "😭": 3 }, { pics: 1, ts: day(2025, 11, 9) }));
+  log.record(discordMsg("txt", "tel", "i got too much free time", { "😭": 2, "🥀": 0 }, { ts: day(2025, 11, 9) }));
+  const s = computeWrapped(sampleChat(), monthPeriod(new Date(2025, 10, 15)), { reacted: log.all() });
+  assert.equal(s.mostReacted?.entry.id, "pic");
+  assert.equal(s.mostReacted?.total, 3);
+  // The corpus's own reactions are ignored when the log is used, so nothing counts twice.
+  assert.deepEqual(s.topReactions, [{ emoji: "😭", count: 5 }]);
+  assert.match(formatWrapped(s, () => "tel aviv"), /most reacted message\*\* \(3 reactions\)\n> 📷 \*a picture\*/);
+});
+
+test("the history pass reads a channel once and resumes where it stopped", async () => {
+  const log = new ReactionLog(join(mkdtempSync(join(tmpdir(), "asa-react-")), "reactions.json"));
+  const all = Array.from({ length: 150 }, (_, i) => discordMsg(String(1000 + i), "a", `m${i}`, i % 50 === 0 ? { "😭": 1 } : {}));
+  let calls = 0;
+  const channel = {
+    id: "c1",
+    messages: {
+      fetch: async (o: { limit: number; before?: string }) => {
+        calls++;
+        const older = all.filter(m => !o.before || BigInt(m.id) < BigInt(o.before)).slice(-o.limit).reverse();
+        return { values: () => older };
+      }
+    }
+  };
+  assert.equal(await scanChannelReactions(channel, log), 150);
+  assert.equal(log.size, 3);
+  assert.ok(log.isScanned("c1"));
+  assert.equal(await scanChannelReactions(channel, log), 0, "a finished channel isn't read again");
+  assert.equal(calls, 2);
 });

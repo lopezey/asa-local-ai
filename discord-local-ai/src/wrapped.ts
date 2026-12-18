@@ -6,6 +6,10 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { tokenize, type CorpusEntry } from "./corpus.ts";
+import type { ReactedMessage } from "./reactlog.ts";
+
+/** A message shown in the recap: text may be empty when it was a picture. */
+export type RecapMessage = Pick<CorpusEntry, "id" | "channelId" | "authorId" | "ts" | "text"> & { media?: boolean };
 
 export interface Period {
   label: string; // "November 2026" or "2026"
@@ -40,7 +44,7 @@ export interface WrappedStats {
   topPeople: { userId: string; count: number }[];
   signatureWords: { userId: string; word: string; count: number }[];
   topReactions: { emoji: string; count: number }[];
-  mostReacted?: { entry: CorpusEntry; total: number };
+  mostReacted?: { entry: RecapMessage; total: number };
   awards: Award[];
 }
 
@@ -61,15 +65,30 @@ const NIGHT_END = 5; // up to 4:59am
 export function computeWrapped(
   entries: CorpusEntry[],
   period: Period,
-  opts: { excludeIds?: string[]; isPublic?: (channelId: string) => boolean } = {}
+  opts: { excludeIds?: string[]; isPublic?: (channelId: string) => boolean; reacted?: ReactedMessage[] } = {}
 ): WrappedStats {
+  // With a reaction log, reactions come from it (pictures and long posts included) and the
+  // corpus copies are ignored, so nothing counts twice.
   const exclude = new Set(opts.excludeIds || []);
   const inPeriod = entries.filter(e => e.ts >= period.from && e.ts < period.to && !exclude.has(e.authorId));
   const per = new Map<string, { count: number; chars: number; night: number; cried: number; reacts: number; words: Map<string, number>; totalWords: number }>();
   const allWords = new Map<string, number>();
   let allWordTotal = 0;
   const reactions = new Map<string, number>();
-  let mostReacted: { entry: CorpusEntry; total: number } | undefined;
+  let mostReacted: { entry: RecapMessage; total: number } | undefined;
+  const useLog = !!opts.reacted;
+  const tally = (e: RecapMessage & { reactions?: Record<string, number> }, cried: (n: number) => void) => {
+    let total = 0;
+    for (const [emoji, n] of Object.entries(e.reactions || {})) {
+      reactions.set(emoji, (reactions.get(emoji) || 0) + n);
+      total += n;
+      if (emoji === "😭") cried(n);
+    }
+    if (total > 0 && (!opts.isPublic || opts.isPublic(e.channelId)) && (!mostReacted || total > mostReacted.total)) {
+      mostReacted = { entry: e, total };
+    }
+    return total;
+  };
 
   for (const e of inPeriod) {
     let p = per.get(e.authorId);
@@ -85,20 +104,22 @@ export function computeWrapped(
       allWords.set(w, (allWords.get(w) || 0) + 1);
       allWordTotal++;
     }
-    let total = 0;
-    for (const [emoji, n] of Object.entries(e.reactions || {})) {
-      reactions.set(emoji, (reactions.get(emoji) || 0) + n);
-      total += n;
-      if (emoji === "😭") p.cried += n;
-    }
-    p.reacts += total;
-    if (total > 0 && (!opts.isPublic || opts.isPublic(e.channelId)) && (!mostReacted || total > mostReacted.total)) {
-      mostReacted = { entry: e, total };
+    if (!useLog) p.reacts += tally(e, n => (p.cried += n));
+  }
+  if (useLog) {
+    for (const r of opts.reacted!) {
+      if (r.ts < period.from || r.ts >= period.to || exclude.has(r.authorId)) continue;
+      let p = per.get(r.authorId);
+      // Someone whose only posts were pictures still shows up for reaction awards.
+      if (!p) per.set(r.authorId, (p = { count: 0, chars: 0, night: 0, cried: 0, reacts: 0, words: new Map(), totalWords: 0 }));
+      const author = p;
+      author.reacts += tally(r, n => (author.cried += n));
     }
   }
 
-  const people = [...per.entries()];
-  const topPeople = people.map(([userId, p]) => ({ userId, count: p.count })).sort((a, b) => b.count - a.count);
+  const people = [...per.entries()].filter(([, p]) => p.count > 0 || p.reacts > 0);
+  const talkers = people.filter(([, p]) => p.count > 0);
+  const topPeople = talkers.map(([userId, p]) => ({ userId, count: p.count })).sort((a, b) => b.count - a.count);
 
   // A person's signature word: one they use far more than everyone else does.
   const signatureWords: WrappedStats["signatureWords"] = [];
@@ -146,7 +167,7 @@ export function computeWrapped(
   return {
     period,
     messages: inPeriod.length,
-    people: people.length,
+    people: talkers.length,
     topPeople,
     signatureWords,
     topReactions: [...reactions.entries()].map(([emoji, count]) => ({ emoji, count })).sort((a, b) => b.count - a.count).slice(0, 5),
@@ -181,7 +202,8 @@ export function formatWrapped(
   if (s.mostReacted) {
     const e = s.mostReacted.entry;
     const link = opts.guildId ? ` ([jump](https://discord.com/channels/${opts.guildId}/${e.channelId}/${e.id}))` : "";
-    lines.push("", `**most reacted message** (${s.mostReacted.total} reactions)`, `> ${e.text.slice(0, 180)}`, `— ${nameOf(e.authorId)}${link}`);
+    const quote = e.text ? `> ${e.text.slice(0, 180)}` : "> 📷 *a picture*";
+    lines.push("", `**most reacted message** (${s.mostReacted.total} reactions)`, quote + (e.text && e.media ? " 📷" : ""), `— ${nameOf(e.authorId)}${link}`);
   }
   if (s.awards.length) {
     lines.push("", "**awards**");
