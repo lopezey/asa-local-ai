@@ -37,6 +37,8 @@ def main():
 
     print("Loading Whisper (first run downloads model)...", flush=True)
     model = os.getenv("WHISPER_MODEL", "base.en")
+    if model == "auto":
+        model = "base.en"
     whisper = WhisperModel(model, device="cpu", compute_type="int8",
                            cpu_threads=min(8, os.cpu_count() or 4))
     print("Loading Kokoro...", flush=True)

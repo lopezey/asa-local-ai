@@ -1,0 +1,27 @@
+services:
+  ollama:
+    image: ollama/ollama:latest
+    container_name: asa-ollama
+    restart: unless-stopped
+    ports:
+      - "11435:11434"
+    volumes:
+      - ./ollama_data:/root/.ollama
+
+  asa:
+    build: ./discord-local-ai
+    container_name: asa-bot
+    restart: unless-stopped
+    depends_on:
+      - ollama
+    env_file:
+      - ./discord-local-ai/.env
+    environment:
+      - OLLAMA_URL=http://ollama:11434
+      - OLLAMA_MODEL=auto
+      - WHISPER_MODEL=auto
+      - VOICE=asa
+      - COMFYUI_ENABLED=false
+    volumes:
+      - ./discord-local-ai/data:/app/data
+      - ./discord-local-ai/speech/models:/app/speech/models

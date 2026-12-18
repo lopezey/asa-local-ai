@@ -1,9 +1,15 @@
 export interface Message { role: "system" | "user" | "assistant"; content: string; images?: string[] }
-const speech = "http://127.0.0.1:"+(process.env.SPEECH_PORT || "8765");
-export const ollama = "http://127.0.0.1:"+(process.env.OLLAMA_PORT||11434);
-export const model = process.env.OLLAMA_MODEL || "qwen3:4b-instruct";
+const speech = (process.env.SPEECH_URL || ("http://127.0.0.1:"+(process.env.SPEECH_PORT || "8765"))).replace(/\/+$/,"");
+export const ollama = (process.env.OLLAMA_URL || ("http://127.0.0.1:"+(process.env.OLLAMA_PORT||11434))).replace(/\/+$/,"");
+export let model = (process.env.OLLAMA_MODEL && process.env.OLLAMA_MODEL !== "auto") ? process.env.OLLAMA_MODEL : "qwen3:4b-instruct";
 export const visionModel = process.env.VISION_MODEL || "gemma3:4b";
 const keepAlive="20m";
+export function setActiveModel(next:string){ model = next.trim(); }
+export async function listInstalledModels():Promise<string[]>{
+  const b=await checked(ollama+"/api/tags",{signal:AbortSignal.timeout(4000)});
+  const tags=await b.json() as {models:{name:string}[]};
+  return tags.models.map(x=>x.name);
+}
 async function checked(url:string, init?:RequestInit) {
   const r=await fetch(url,init);
   if (!r.ok) throw Error("Local service HTTP "+r.status+" at "+url);
@@ -12,9 +18,8 @@ async function checked(url:string, init?:RequestInit) {
 export async function health() {
   const a=await checked(speech+"/health",{signal:AbortSignal.timeout(4000)});
   const result=await a.json() as {ready:boolean;voices:string[];whisper?:string};
-  const b=await checked(ollama+"/api/tags",{signal:AbortSignal.timeout(4000)});
-  const tags=await b.json() as {models:{name:string}[]};
-  if(!tags.models.some(x=>x.name===model || x.name===model+":latest")) throw Error("Run ollama pull "+model);
+  const installed=await listInstalledModels();
+  if(!installed.some(x=>x===model || x===model+":latest")) throw Error("Run ollama pull "+model);
   return result;
 }
 export async function warmModel(){

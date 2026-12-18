@@ -297,6 +297,7 @@ async function comfyOnline(): Promise<boolean> {
 }
 
 export async function ensureComfyUI(): Promise<boolean> {
+  if (process.env.COMFYUI_ENABLED === "false") return false;
   if (await comfyOnline()) return true;
   if (comfyStarting) return comfyStarting;
 

@@ -19,6 +19,7 @@ __pycache__/
 discord-local-ai/speech/models/
 discord-local-ai/data/
 discord-local-ai/benchmarks/
+ollama_data/
 
 # Logs & OS artifacts
 *.log

@@ -10,7 +10,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { createServer } from "node:net";
 import { createHash } from "node:crypto";
 import { downsample, upsample, rms } from "./audio.ts";
-import { health, transcribe, synthesize, generate, chatReply, warmModel, describeImage, type Message } from "./local.ts";
+import { health, transcribe, synthesize, generate, chatReply, warmModel, describeImage, model as activeModel, setActiveModel, listInstalledModels, type Message } from "./local.ts";
 import { shouldReply, cleanSpeech, cleanChatReply, stripBotMention, silenceMs, settleMs,
   addressedToBot, splitIntoBursts, typingDelayMs, formatRecentChat, shouldChimeIn, isSkip,
   spokenText, systemPrompt, textSystemPrompt, silverContext, type Mode, type Utterance } from "./policy.ts";
@@ -76,6 +76,8 @@ const commands=[
       .addChoices({name:"Mina — Deadlock voice clone",value:"mina"},{name:"Asa — conversational",value:"asa"},{name:"Heart — feminine",value:"af_heart"},{name:"Bella — feminine",value:"af_bella"},{name:"Sarah — feminine",value:"af_sarah"},{name:"Adam — masculine",value:"am_adam"},{name:"Michael — masculine",value:"am_michael"})),
   new SlashCommandBuilder().setName("ask").setDescription("Ask the AI to speak an answer in the channel")
     .addStringOption(o=>o.setName("message").setDescription("Your message").setRequired(true).setMaxLength(400)),
+  new SlashCommandBuilder().setName("model").setDescription("View or switch the active local Ollama model")
+    .addStringOption(o=>o.setName("name").setDescription("Model name (e.g. qwen3:4b-instruct, qwen3:8b, qwen3:1.7b) — leave blank to list").setRequired(false).setMaxLength(80)),
   new SlashCommandBuilder().setName("imagine").setDescription("Generate or restyle an image locally with ComfyUI")
     .addStringOption(o=>o.setName("prompt").setDescription("What to create or how to restyle the image").setRequired(true).setMaxLength(400))
     .addAttachmentOption(o=>o.setName("image").setDescription("Optional image to restyle / reimagine").setRequired(false)),
@@ -324,6 +326,21 @@ async function handle(i:ChatInputCommandInteraction){
   const reply=(content:string)=>i.reply({content,flags:MessageFlags.Ephemeral});
   if(bridge&&i.commandName!=="leave"&&!allowed(bridge,i.user.id,client.user!.id,i.user.bot))
     return reply("Your account isn't enabled for this voice bridge.");
+  if(i.commandName==="model"){
+    if(bridge)return reply("AmphionLive controls the remote model in bridge mode.");
+    const next=(i.options.getString("name",false)||"").trim();
+    const installed=await listInstalledModels().catch(()=>[] as string[]);
+    if(!next){
+      const list=installed.length?installed.map(m=>m===activeModel||m===activeModel+":latest"?`**${m}** (active)`:m).join(", "):"(none found)";
+      return reply(`Active model: **${activeModel}**\nInstalled in Ollama: ${list}\nSwitch with \`/model name:<model>\`.`);
+    }
+    if(installed.length&&!installed.some(x=>x===next||x===next+":latest")){
+      return reply(`\`${next}\` isn't pulled in Ollama yet. Installed: ${installed.join(", ")}\nRun \`ollama pull ${next}\` on the host first.`);
+    }
+    setActiveModel(next);
+    void warmModel().catch(()=>console.warn("Could not warm model "+next));
+    return reply(`Switched active model to **${next}**.`);
+  }
   if(i.commandName==="imagine"){
     const prompt=i.options.getString("prompt",true);
     const att=i.options.getAttachment("image",false);
