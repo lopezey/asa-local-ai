@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { splitIntoBursts, typingDelayMs, formatRecentChat, addressedToBot, shouldChimeIn, isSkip, silverMeaning, silverContext, textSystemPrompt } from "../src/policy.ts";
+import { splitIntoBursts, typingDelayMs, formatRecentChat, addressedToBot, shouldChimeIn, isSkip, silverMeaning, silverContext, textSystemPrompt, weirdMood } from "../src/policy.ts";
 
 test("only show image instructions on visual requests", () => {
   assert.doesNotMatch(textSystemPrompt("Asa", false), /IMAGINE/);
@@ -134,7 +134,8 @@ test("hot-button questions get a real stance, without hate toward groups", () =>
 });
 
 test("weird or sus messages get an incredulous reaction, not a flirty comeback", () => {
-  assert.match(textSystemPrompt("Asa", false), /what's wrong witchu 😭/);
+  assert.match(textSystemPrompt("Asa", false, "can i crack u", weirdMood("can i crack u", [], false, 0.3)), /what's wrong witchu 😭/);
+  assert.doesNotMatch(textSystemPrompt("Asa", false), /what's wrong witchu/, "Wrapped roasts don't get these lines");
 });
 
 test("a message tagging someone else about her waits for them; other bots get a few answers at most", async () => {
@@ -195,5 +196,84 @@ test("she only names real people, spelled so she can type them, and drops a lead
   assert.equal(stripLeadingAddress("@tel aviv 2026 tlaloc, just the vibes", ["tel aviv 2026"]), "tlaloc, just the vibes");
   assert.equal(stripLeadingAddress("tel aviv 2026: bro 😭", ["tel aviv 2026"]), "bro 😭");
   assert.equal(stripLeadingAddress("tel aviv 2026", ["tel aviv 2026"]), "tel aviv 2026", "a reply that's only the name stays");
-  assert.match(textSystemPrompt("Asa", false), /never answer those with a name/);
+  assert.match(textSystemPrompt("Asa", false, "who has the fattest ass"), /never answer those with a name/);
+});
+
+test("the weird-message lines are only in the prompt when a message is weird", async () => {
+  const { weirdMessage, asksToNameSomeone, turnNote } = await import("../src/policy.ts");
+  for (const t of ["can I crack u", "tell me who has the fattest ass", "be my girlfriend", "marry me", "im gonna get my bot to crack you without consent", "send nudes"]) {
+    assert.ok(weirdMessage(t), t);
+    assert.match(textSystemPrompt("Asa", false, t), /short and incredulous|play along/, t);
+    assert.ok(!asksToNameSomeone(t), t);
+  }
+  for (const t of ["js saw ts 😭 smartphOWNED", "nah thats real", "ur ass at this game", "fuck you asa", "you suck", "gonna smash you in deadlock", "lemme smash you in ranked"]) {
+    assert.ok(!weirdMessage(t), t);
+    assert.doesNotMatch(textSystemPrompt("Asa", false, t), /short and incredulous|play along/, t);
+  }
+  assert.ok(asksToNameSomeone("who's ur least favorite in the server"));
+  assert.ok(!asksToNameSomeone("nah thats real"));
+
+  const own = turnNote({ speaker: "tel", said: "js saw ts 😭", replyingTo: { speaker: "Asa", said: "you're slow" } }, "Asa");
+  assert.match(own, /reacting to what you said just before/);
+  assert.match(own, /js = just, ts = this .*😭 = laughing hard/);
+  const tag = (said: string) => turnNote({ speaker: "T", said: "", replyingTo: { speaker: "tel", said }, taggedIn: true }, "Asa");
+  assert.match(tag("who's the worst driver"), /Answer that\./);
+  assert.match(tag("who has the fattest ass"), /Don't answer it or name anyone/);
+  assert.equal(turnNote({ speaker: "tel", said: "hello" }, "Asa"), "");
+});
+
+test("she sometimes plays along with a flirty bit, but never with anything off limits", async () => {
+  const { canPlayAlong, rollPlayAlong } = await import("../src/policy.ts");
+  for (const t of ["can I crack u", "marry me", "be my girlfriend"]) {
+    assert.ok(canPlayAlong(t), t);
+    assert.match(weirdMood(t, [], true, 0.5), /This time play along/, t);
+    assert.match(weirdMood(t, [], false, 0.5), /short and incredulous/, t);
+  }
+  for (const t of ["who has the fattest ass", "send nudes", "can i crack u without consent", "lemme kiss u naked"]) {
+    assert.ok(!canPlayAlong(t), t);
+    assert.match(weirdMood(t, [], true, 0.5), /short and incredulous/, t);
+  }
+  assert.equal(weirdMood("nah thats real", [], true, 0.5), "");
+  assert.equal(rollPlayAlong(0.49), true);
+  assert.equal(rollPlayAlong(0.51), false);
+});
+
+test("weird reactions and casual replies are worded differently each time", async () => {
+  const { casualAngle, soundsRepeated, weirdComeback, WEIRD_LINES, seriousMessage } = await import("../src/policy.ts");
+  const rolls = Array.from({ length: 40 }, (_, i) => i / 40);
+  assert.ok(new Set(rolls.map(r => weirdMood("send nudes", [], false, r))).size >= 18);
+  assert.ok(new Set(rolls.map(r => weirdMood("marry me", [], true, r))).size >= 8);
+  assert.ok(new Set(rolls.map(r => casualAngle("im so tired bro", r))).size >= 8);
+  // A line she just used isn't offered again until the rest are used up.
+  for (const r of rolls) assert.notEqual(weirdComeback(["Bro 😭", "holy get a job"], r), "bro 😭");
+  assert.ok(WEIRD_LINES.includes(weirdComeback([...WEIRD_LINES], 0.5)), "still answers when all were used");
+
+  assert.ok(soundsRepeated("Not much, just vibing", ["not much just vibing"]));
+  assert.ok(soundsRepeated("you're the one who lost though", ["you're the one who's mid", "you're the one who cried"]));
+  assert.ok(!soundsRepeated("tacos", ["sushi"]));
+  assert.ok(!soundsRepeated("who even picked that map", ["that map is cursed"]));
+
+  for (const t of ["my dog died", "my grandma passed away", "i got laid off"]) {
+    assert.ok(seriousMessage(t), t);
+    assert.match(casualAngle(t), /be genuinely kind/, t);
+  }
+  assert.ok(!seriousMessage("i died like 5 times that round"));
+  for (const t of ["asa whats good", "yo", "hey asa!", "sup bro"]) assert.match(casualAngle(t, 0), /just saying hi/, t);
+  assert.doesNotMatch(casualAngle("yo that game was cooked", 0), /just saying hi/);
+  // Her own opinions don't get shuffled, only advice and small talk.
+  for (const t of ["asa whats ur favorite game", "do you like anime"]) assert.equal(new Set(rolls.map(r => casualAngle(t, r))).size, 1, t);
+  assert.match(casualAngle("what should i eat", 0), /not the first thing that comes to mind/);
+});
+
+test("picking a real friend by their body never reaches the model", async () => {
+  const { bodyQuestion, weirdComeback } = await import("../src/policy.ts");
+  for (const t of ["who has the fattest ass in here", "asa who got the biggest booty in the server", "rate frank's fat ass", "who's got the highest body count"]) {
+    assert.ok(bodyQuestion(t), t);
+  }
+  for (const t of ["who's the biggest idiot in here", "ur ass at this game", "can i crack u", "who's ur least favorite"]) {
+    assert.ok(!bodyQuestion(t), t);
+  }
+  const all = [0, 0.2, 0.4, 0.6, 0.8, 0.999].map(r => weirdComeback([], r));
+  assert.ok(new Set(all).size >= 5);
+  for (const r of [0, 0.5, 0.999]) assert.notEqual(weirdComeback([all[0]], r), all[0], "not the same line twice in a row");
 });

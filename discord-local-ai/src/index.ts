@@ -13,7 +13,7 @@ import { createHash } from "node:crypto";
 import { downsample, upsample, rms } from "./audio.ts";
 import { health, transcribe, synthesize, generate, chatReply, warmModel, describeImage, chatTimeoutMs, model as activeModel, setActiveModel, listInstalledModels, type Message } from "./local.ts";
 import { shouldReply, cleanSpeech, cleanChatReply, stripBotMention, silenceMs, settleMs,
-  addressedToBot, followsUpBot, otherTags, pickOpenQuestion, peopleInChatLine, stripLeadingAddress, joinReactionChance, parseReactionChoice, botMayReply, splitIntoBursts, typingDelayMs, formatRecentChat, shouldChimeIn, isSkip,
+  addressedToBot, followsUpBot, otherTags, pickOpenQuestion, peopleInChatLine, stripLeadingAddress, asksToNameSomeone, turnNote, weirdMood, weirdMessage, bodyQuestion, weirdComeback, casualAngle, soundsRepeated, seriousMessage, asksHerTaste, joinReactionChance, parseReactionChoice, botMayReply, splitIntoBursts, typingDelayMs, formatRecentChat, shouldChimeIn, isSkip,
   spokenText, systemPrompt, textSystemPrompt, silverContext, helpText, type Mode, type Utterance } from "./policy.ts";
 import { audioReady, watchConnection } from "./connection.ts";
 import { AmphionCall } from "./amphion/call.ts";
@@ -538,6 +538,9 @@ client.on(Events.VoiceStateUpdate,(old:VoiceState,next:VoiceState)=>{
 });
 const chatThreads=new Map<string,{updated:number;messages:Message[]}>();
 const botTalk=new Map<string,number[]>();
+/** Her last replies anywhere, so she doesn't reuse a line or opener on the next person. */
+const recentOwn:string[]=[];
+function rememberOwn(text:string){recentOwn.push(text);if(recentOwn.length>25)recentOwn.shift()}
 const describedImages=new Set<string>();
 let chatChain=Promise.resolve(), chatPending=0;
 // ---- Chiming in: sometimes joining a conversation nobody asked her into ----
@@ -706,6 +709,17 @@ async function handleChatMessage(msg:DiscordMessage,chimeIn=false,waited=false){
         botSpoke.set(channel.id,Date.now());
         return;
       }
+      // "who has the fattest ass" (or being tagged in on that): react, never pick a real friend.
+      if(!chimeIn&&bodyQuestion(bareReplying?.said??said)){
+        const thread=chatThreads.get(msg.channelId)?.messages||[];
+        const line=weirdComeback(recentOwn);
+        rememberOwn(line);
+        await channel.send({content:line,allowedMentions:{parse:[]}});
+        botSpoke.set(channel.id,Date.now());
+        chatThreads.set(msg.channelId,{updated:Date.now(),messages:[...thread,
+          {role:"user" as const,content:JSON.stringify({speaker,said:said.slice(0,700)})},{role:"assistant" as const,content:line}].slice(-16)});
+        return;
+      }
       // 1. Check for /imagine or conversational image restyling via local ComfyUI
       const imagine=chimeIn||fromBot?null:parseImagineIntent(said,!!imageAttUrl);
       if(imagine){
@@ -791,14 +805,20 @@ async function handleChatMessage(msg:DiscordMessage,chimeIn=false,waited=false){
       const known=isTestRun?"":await knownPeopleSection(profileIds,fromBot?undefined:msg.author.id);
       for(const u of msg.mentions.users.values())if(u.id!==botId)chatNames.push(msg.guild?.members.cache.get(u.id)?.displayName||u.globalName||u.username);
       if(replyingTo)chatNames.push(replyingTo.speaker);
-      const sys=textSystemPrompt(name,allowVisual,said+" "+(replyingTo?.said||""))+
-        (isTestRun?"":store.memoryPromptSection(name))+known+(msg.inGuild()?peopleInChatLine(chatNames):"")+examples.section+
-        formatSearchContext(searchResults)+serverInfo+catchupContext+recentChat+style+(group?preferences.prompt():"")+silverContext(said,replyingTo?.said);
+      const sys=textSystemPrompt(name,allowVisual,said+" "+(replyingTo&&replyingTo.speaker!==name?replyingTo.said:""),
+          weirdMood(said+" "+(bareReplying?.said||""),recentOwn))+
+        (isTestRun?"":store.memoryPromptSection(name))+known+(msg.inGuild()&&asksToNameSomeone(said+" "+(bareReplying?.said||""))?peopleInChatLine(chatNames):"")+examples.section+
+        formatSearchContext(searchResults)+serverInfo+catchupContext+recentChat+style+(group?preferences.prompt():"")+silverContext(said,replyingTo?.said)+
+        (chimeIn?"":turnNote({speaker,said,replyingTo,taggedIn:!!bareReplying},name));
+      // Everyday banter gets a random way of responding; real questions and lookups are left alone.
+      const banter=!chimeIn&&!allowVisual&&!visionImg&&!serverInfo&&!searchResults.length&&!catchupContext&&!bareReplying&&
+        !weirdMessage(said)&&!asksToNameSomeone(said)&&casualTurn(said,"ok");
 
       // Words she keeps reusing across recent replies ("chopped" every time): tell her to give them a rest.
       const ownEarlier=existing.filter(m=>m.role==="assistant").map(m=>m.content);
       const overused=overusedWords(ownEarlier.slice(-5));
-      const replySys=sys+(chimeIn?CHIME_NOTE:"")+(overused.length?`\nWords you've been overusing in your last replies (don't use them this time unless they bring them up): ${overused.join(", ")}.`:"");
+      const baseSys=sys+(chimeIn?CHIME_NOTE:"")+(overused.length?`\nWords you've been overusing in your last replies (don't use them this time unless they bring them up): ${overused.join(", ")}.`:"");
+      const replySys=baseSys+(banter?casualAngle(said):"");
       let rawReply=await chatReply([{role:"system",content:replySys},...existing,liveTurn],AbortSignal.timeout(chatTimeoutMs));
       const searchReq=rawReply.match(/^\s*\[\[\s*SEARCH\s*:\s*([^\]]+?)\s*\]\]\s*$/i);
       let answerSys=replySys;
@@ -833,8 +853,9 @@ async function handleChatMessage(msg:DiscordMessage,chimeIn=false,waited=false){
       // Ask once more for something new; if that's a copy too, say nothing rather than parrot.
       const earlierLines=ownEarlier.flatMap(c=>c.split("\n"));
       const contextLines=recentChat.split("\n").slice(2).flatMap(l=>[l,l.replace(/^[^:]{1,70}:\s*/,"")]);
-      const shownLines=[...earlierLines,...examples.lines,...contextLines];
-      const repeats=(text:string)=>allLinesCopied(text,shownLines)||reusedWords(text,overused,said).length>0;
+      // Weird messages get the group's own lines on purpose, so there only her earlier replies count.
+      const shownLines=weirdMessage(said)?earlierLines:[...earlierLines,...examples.lines,...contextLines];
+      const repeats=(text:string)=>allLinesCopied(text,shownLines)||reusedWords(text,overused,said).length>0||(!seriousMessage(said)&&!asksHerTaste(said)&&soundsRepeated(text,recentOwn)); // sympathy and her favorites may repeat
       // Compare only casual drafts. Never shorten or replace a substantive answer for style.
       const compare=group && !allowVisual && !visionImg && !searchResults.length && !catchupContext &&
         !chimeIn && casualTurn(said,out) ? group : undefined;
@@ -845,20 +866,25 @@ async function handleChatMessage(msg:DiscordMessage,chimeIn=false,waited=false){
         const feedback=repeated?"Write a fresh reply without copying previous messages."+(avoid.length?" Avoid these words this time. "+avoid.join(", "):""):
           "Rephrase your last draft in this group's everyday wording. Keep its meaning, subject and facts. Answer in one natural line. Return only the new message.";
         const retryMessages:Message[]=repeated?
-          [{role:"system",content:replySys+"\n"+feedback},...existing,liveTurn]:
+          [{role:"system",content:baseSys+"\n"+feedback+(banter?casualAngle(said):"")},...existing,liveTurn]:
           [{role:"system",content:replySys},...existing,liveTurn,{role:"assistant",content:out},{role:"user",content:feedback}];
         const retry=await chatReply(retryMessages,AbortSignal.timeout(repeated?chatTimeoutMs:15000)).catch(()=>"");
         const retryText=cleanChatReply(extractEmbeddedImagine(retry)?.cleanReply??retry);
         if(retryText&&!repeats(retryText)&&!isSkip(retryText)&&
            (repeated || (compare && casualTurn(said,retryText) && styleScore(compare,preferences,said,retryText)>styleScore(compare,preferences,said,out))))out=retryText;
-        else if(allLinesCopied(out,shownLines))out="";
+        // Someone who talked to her always gets an answer, even one she's used before.
+        else if(allLinesCopied(out,shownLines))out=chimeIn||!allLinesCopied(out,earlierLines)?"":out;
       }
-      out=stripCopiedLines(out,shownLines);
-      out=stripLeadingAddress(out,chatNames);
+      const ownRepeat=!chimeIn&&allLinesCopied(out,earlierLines);
+      if(!ownRepeat)out=stripCopiedLines(out,shownLines);
+      out=stripLeadingAddress(out,[...chatNames,name]);
+      if(weirdMessage(said))out=out.replace(/^@\S+\s+(?=\S)/,""); // never points at anyone here
       if(!out||(chimeIn&&isSkip(out))){
         if(!chimeIn)console.warn("Dropped an empty or copied reply to:",said.slice(0,120));
         return;
       }
+
+      rememberOwn(out);
 
       if(!chatThreads.has(msg.channelId)&&chatThreads.size>=32){
         const oldest=chatThreads.keys().next().value;
@@ -1300,6 +1326,7 @@ async function telegramReply(m:TelegramIncoming):Promise<TelegramReply>{
     if(asksForVisual(said)&&sexualImageRequest(said))return {text:REFUSE_LINE};
     const thread=chatThreads.get(key)?.messages||[];
     const userTurn:Message={role:"user",content:JSON.stringify({speaker,said,...(picture?{picture_they_shared:picture}:{})})};
+    if(bodyQuestion(said))return {text:weirdComeback(recentOwn)};
     const liveTurn:Message=photo&&!picture?{...userTurn,images:[photo.base64]}:userTurn;
     const imagine=parseImagineIntent(said,!!photo);
     if(imagine){
@@ -1321,7 +1348,7 @@ async function telegramReply(m:TelegramIncoming):Promise<TelegramReply>{
     const examples=learnStyle?corpus.examplesFor(said):{section:"",lines:[] as string[]};
     const group=learnStyle?corpus.styleModel():undefined;
     const style=(group?(group.prompt()||store.stylePromptSection("text",false)):"")+store.emojiPromptHint();
-    let sys=textSystemPrompt(name,false,said)+store.memoryPromptSection(name)+await knownPeopleSection([m.discordUserId],m.discordUserId)+examples.section+formatSearchContext(searchResults)+serverInfo+style+TELEGRAM_NOTE;
+    let sys=textSystemPrompt(name,false,said,weirdMood(said,recentOwn))+store.memoryPromptSection(name)+await knownPeopleSection([m.discordUserId],m.discordUserId)+examples.section+formatSearchContext(searchResults)+serverInfo+style+TELEGRAM_NOTE;
     let raw=await chatReply([{role:"system",content:sys},...thread,liveTurn],AbortSignal.timeout(chatTimeoutMs));
     const searchReq=raw.match(/^\s*\[\[\s*SEARCH\s*:\s*([^\]]+?)\s*\]\]\s*$/i);
     if(searchReq&&process.env.WEB_SEARCH!=="false"){

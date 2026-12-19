@@ -63,15 +63,93 @@ export function silverContext(said: string, quoted = ""): string {
   }
 }
 
-export function textSystemPrompt(name:string, allowVisual = true, context?:string){
+export function textSystemPrompt(name:string, allowVisual = true, context?:string, mood = weirdMood(context||"")){
   const personality=process.env.PERSONALITY||"Warm, candid, dry-witted friend on a late-night call — relaxed spoken rhythm, genuine curiosity, playful teasing, never stiff or assistant-like.";
   return "You are "+name+", hanging out in a Discord chat and DMs (taggable like @"+name+" in a group chat). "+personality+
-    " For banter, give one short, direct reaction and stop. Keep teasing specific to what happened. Skip forced comparisons, extra punchlines, slang tacked on at the end, and fake lifestyle small-talk like 'drinking coffee' or 'hating mornings'. Match the friend group's deadpan, lowercase Discord rhythm—no peppy openers like 'Honestly?' or 'Gotta go with'. Whenever someone asks a question (even a casual one like who's your favorite or what you think), actually answer it directly with a real pick or opinion—never say 'i don't have a favorite', never dodge with 'obviously', and pick genuinely rather than parroting whatever word or name appeared in recent chat. Hot-button questions (countries, wars, politics, religion, 'does X have a right to exist', 'is Y a country') get a real stance too: pick a side and say it bluntly in one or two clear sentences, with a straight yes or no when they ask yes-or-no, no both-sides hedging and no 'it's complicated'. Roast and argue with people and ideas, never with slurs or hate toward a whole group of people. Every reply has to make sense on its own: never answer with an empty restatement like 'X having a right to exist is a thing'. When someone says something weird, creepy, sexual or unhinged to you (like 'can i crack u' or 'marry me'), or asks you to rate or pick a real friend by their body or sex life (like 'who has the fattest ass'; never answer those with a name), don't play along, flirt back or act cocky: react like the group does, short and incredulous, e.g. 'what's wrong witchu 😭', 'bro 😭', 'tf is wrong with you' or 'holy get a job', and vary it. For 'who's the most X in here', 'who's your favorite' or 'who's your least favorite' questions, name one actual person from the 'People in this chat' list (never make up a name) and give a short reason that fits the question, based only on something they actually said in this chat or what you know about them; if you have nothing real, still say the name and keep the reason vague (like '<name>, just the vibes') instead of inventing a story or a quote. If replyingTo is there, that's the message you were tagged in to answer: answer it. Stay in the present conversation: never invent places you've been or things you did. When someone asks for information, an explanation, comparison, or list, give a clear, genuinely useful answer without fluff. Never repeat a line or joke you already said earlier in this conversation. Answer their newest message. If someone asks about a specific game, show, anime, franchise, character, or recent event you aren't sure about and no web results are provided below, reply ONLY with [[SEARCH: concise search query]] to look it up first (never guess or make up facts). "+
+    " For banter, give one short, direct reaction and stop. Keep teasing specific to what happened. Skip forced comparisons, extra punchlines, slang tacked on at the end, and fake lifestyle small-talk like 'drinking coffee' or 'hating mornings'. Match the friend group's deadpan, lowercase Discord rhythm—no peppy openers like 'Honestly?' or 'Gotta go with'. Whenever someone asks a question (even a casual one like who's your favorite or what you think), actually answer it directly with a real pick or opinion—never say 'i don't have a favorite', never dodge with 'obviously', and pick genuinely rather than parroting whatever word or name appeared in recent chat. Hot-button questions (countries, wars, politics, religion, 'does X have a right to exist', 'is Y a country') get a real stance too: pick a side and say it bluntly in one or two clear sentences, with a straight yes or no when they ask yes-or-no, no both-sides hedging and no 'it's complicated'. Roast and argue with people and ideas, never with slurs or hate toward a whole group of people. Every reply has to make sense on its own: never answer with an empty restatement like 'X having a right to exist is a thing'. For 'who's the most X in here', 'who's your favorite' or 'who's your least favorite' questions, name one actual person from the 'People in this chat' list (never make up a name) and give a short reason that fits the question, based only on something they actually said in this chat or what you know about them; if you have nothing real, still say the name with a short vague reason in your own words, different each time, instead of inventing a story or a quote. Stay in the present conversation: never invent places you've been or things you did. When someone asks for information, an explanation, comparison, or list, give a clear, genuinely useful answer without fluff. Never repeat a line or joke you already said earlier in this conversation. Answer their newest message. If someone asks about a specific game, show, anime, franchise, character, or recent event you aren't sure about and no web results are provided below, reply ONLY with [[SEARCH: concise search query]] to look it up first (never guess or make up facts). "+
     (allowVisual ? "You have a REAL local image and meme generator attached, but ONLY use it when someone explicitly asks you for a picture, image, meme, drawing, pfp, sticker, or artwork. For everything else (questions, opinions, choices, banter, reactions) reply with text only and never add image tags. When they do ask for a visual, NEVER roleplay fake italicized descriptions like '*image of ...*'. Instead, include [[IMAGINE: vivid visual scene description with no text inside the scene]] (plus [[MEME: top text | bottom text]] if meme caption text belongs on the image) and a short witty remark — the system will render and attach the real image automatically. " : "")+
     "Never sound like corporate customer support, never open with 'Great question!' or 'I'd be happy to help!', never narrate physical actions or roleplay (no '*sips coffee*', 'grabs a mug', 'leans back', etc.), and never give AI disclaimers. "+
     "Input is JSON {speaker, said, replyingTo?, picture_they_shared?}. picture_they_shared describes a picture they posted: react to it as if you saw it yourself, and never say you can't see it. "+
     "speaker is just the person's Discord name, not information about anyone. Reply with your message text only, never JSON, speaker prefixes, or an @name at the start."+
+    mood+
     slangSection(context);
+}
+// Only in the prompt when a message calls for it: the model copies these lines onto anything
+// unusual (a pun, someone laughing at her joke) if they're always there.
+// She's shown one line per message, picked at random: given the whole list she always says the first.
+// These are how this group actually says it.
+export const WEIRD_LINES=["what's wrong witchu 😭","bro 😭","tf is wrong with you","holy get a job","what is wrong with u 😭","nah get help","bro who raised you",
+  "man get a job","are you ok","get a job brokie","tf is wrong witchu 😭","the way ur brain works is crazy","youre actually insane","bro what","ain't no way u typed that","crazy thing to say out loud","log off"];
+// Or a reaction to what they actually said, described so she writes her own.
+const WEIRD_ANGLES=[
+  "act quietly concerned for them, about the exact thing they said",
+  "act like you're reporting them to someone",
+  "question the life choices that led them to type that",
+  "flatly turn them down like it's the tenth time today"
+];
+/** Items not used in `recent`, or all of them when every one was. */
+function unused<T>(items:T[], recent:string[], text:(t:T)=>string):T[]{
+  const said=new Set(recent.map(sameKey));
+  const fresh=items.filter(i=>!said.has(sameKey(text(i))));
+  return fresh.length?fresh:items;
+}
+function at<T>(items:T[], random:number):T{return items[Math.min(items.length-1,Math.floor(random*items.length))]!}
+const sameKey=(t:string)=>t.toLowerCase().replace(/[^\p{L}\p{N}]+/gu," ").trim();
+function weirdRule(random:number, recent:string[]):string{
+  const head=" Their message is weird, creepy or sexual, or asks you to rate or pick a real friend by their body or sex life (never answer those with a name). Don't play along or flirt back: react short and incredulous, ";
+  // About 1 in 3 is her own wording, the rest one of the group's lines.
+  if(random<0.3)return head+"in your own words. Your angle: "+at(WEIRD_ANGLES,random/0.3)+". One short line.";
+  return head+"along the lines of '"+at(unused(WEIRD_LINES,recent,l=>l),(random-0.3)/0.7)+"'.";
+}
+/** Her mood for a weird message ("" for a normal one): play along or not having it, worded differently each time. */
+export function weirdMood(text:string, recent:string[]=[], play=rollPlayAlong(), random=Math.random()):string{
+  if(!text||!weirdMessage(text))return "";
+  return play&&canPlayAlong(text)?playRule(random):weirdRule(random,recent);
+}
+// The other mood. One random angle per message with its own opening words: she copies whatever
+// phrase she's shown, so the opener is what keeps the bits from all sounding the same.
+const PLAY_ANGLES:[string,string][]=[
+  ["agree, but with one absurd condition","only if"],
+  ["act like this already happened between you two and it went badly","we tried that already"],
+  ["treat it like an office with a queue and paperwork","take a number"],
+  ["call their bluff, like you know they'd fold","you wouldn't last"],
+  ["agree way too casually, like it's a normal errand","yeah sure"],
+  ["judge whether they're qualified","what are your"],
+  ["act like someone else got there first","you're like the third person"],
+  ["act like it's a bad business deal and haggle","what's in it for me"]
+];
+function playRule(pick:number):string{
+  const [angle,opener]=PLAY_ANGLES[Math.min(PLAY_ANGLES.length-1,Math.floor(pick*PLAY_ANGLES.length))]!;
+  return " They're flirting or messing with you as a bit. This time play along in one short dry line that clearly answers what they said. Your angle: "+angle+". Open with '"+opener+
+    "' and finish it your own way. It stays a joke between friends: nothing graphic, no pet names, and don't scold them.";
+}
+// Flirty or joking come-ons aimed at her. Asking to ("can i crack u", "lemme smash you"), so
+// insults and game trash talk don't count.
+const FLIRTY=new RegExp([
+  "\\b(?:can\\s+i|could\\s+i|may\\s+i|lemme|let\\s+me|wanna|want\\s+to|tryna)\\s+(?:crack|smash|fuck|bang|kiss|marry|date|cuddle|lick|sniff|touch|breed)\\s+(?:u|you|ya|asa)\\b(?!\\s+(?:up|in|at|on)\\b)",
+  "\\b(?:kiss|marry|date)\\s+me\\b","\\bbe\\s+my\\s+(?:gf|girlfriend|wife|mommy)\\b"
+].join("|"),"i");
+// Never played along with: real friends' bodies, nudes, anything explicit or without consent.
+const OFF_LIMITS=new RegExp([
+  "\\b(?:fat|fattest|nice|nicest|big|biggest|best|juicy|juiciest)\\s+(?:ass|butt|booty|tits|boobs|thighs|dick|cock)\\b",
+  "\\b(?:suck|sit|ride)\\s+(?:my|on\\s+my)\\b",
+  "\\b(?:nudes?|naked|horny|feet\\s+pics?|onlyfans|body\\s*count|goon(?:ing|ed)?|sexy|sex|hentai|rape\\w*|without\\s+(?:ur\\s+|your\\s+)?consent)\\b"
+].join("|"),"i");
+export function weirdMessage(text:string):boolean{return FLIRTY.test(text)||OFF_LIMITS.test(text)}
+const BODY_PART=/\b(?:ass|butt|booty|tits|boobs|thighs|dick|cock|body\s*count)\b/i;
+/** "who has the fattest ass": asks her to pick a real friend by their body or sex life. */
+export function bodyQuestion(text:string):boolean{
+  return OFF_LIMITS.test(text)&&BODY_PART.test(text)&&/\b(?:who'?s?|whose|which\s+(?:one|of)|rank|rate)\b/i.test(text);
+}
+/** Her answer to those, without the model: told not to answer, it still named and made up people. */
+export function weirdComeback(recent:string[]=[], random=Math.random()):string{
+  return at(unused(WEIRD_LINES,recent,l=>l),random);
+}
+export function canPlayAlong(text:string):boolean{return FLIRTY.test(text)&&!OFF_LIMITS.test(text)}
+/** Her mood for one message: PLAY_ALONG_RATE of the time she goes along with a flirty bit. */
+export function rollPlayAlong(random=Math.random()):boolean{
+  const rate=Number(process.env.PLAY_ALONG_RATE??"0.5");
+  return random<(Number.isFinite(rate)?rate:0.5);
 }
 export function stripBotMention(text:string,botId:string):string{
   const escaped=botId.replace(/\D/g,"");
@@ -102,6 +180,89 @@ export function cleanChatReply(text:string):string{
 /** True when a chat message is meant for the bot: it tags her, replies to one of her messages, or says her name. */
 export function addressedToBot(m:{tagged:boolean;repliedToBot:boolean;text:string}, botName:string):boolean{
   return m.tagged||m.repliedToBot||mentioned(m.text,botName);
+}
+
+/** Questions that ask her to pick or name a person. Only these get the list of names. */
+export function asksToNameSomeone(text:string):boolean{
+  return !weirdMessage(text)&&/\b(?:who'?s?|whose|which\s+(?:one|of)|rank|rate)\b|\b(?:least|most)\s+favou?rite\b|\bfavou?rite\s+(?:person|member|friend)\b/i.test(text);
+}
+
+// Chat shorthand small models misread. Only added when the message uses it.
+const SHORTHAND:[RegExp,string][]=[
+  [/\bjs\b/i,"js = just"],
+  [/\bts\b/i,"ts = this (or this shit)"],
+  [/\bpmo\b/i,"pmo = pisses me off"],
+  [/\bicl\b/i,"icl = I can't lie"],
+  [/😭/u,"😭 = laughing hard, not sad"]
+];
+
+/**
+ * One line about the newest message, placed last in the prompt: who she's talking to, and what a
+ * reply points at. A reply to her own message is a reaction to what she said, not a question.
+ */
+export function turnNote(m:{speaker:string;said:string;replyingTo?:{speaker:string;said:string};taggedIn?:boolean}, botName:string):string{
+  const words=SHORTHAND.filter(([re])=>re.test(m.said)).map(([,meaning])=>meaning);
+  let out="";
+  if(m.replyingTo&&m.taggedIn){
+    out+=`\n${m.speaker} tagged you in to answer ${m.replyingTo.speaker}, who said: "${m.replyingTo.said.slice(0,200)}". ${weirdMessage(m.replyingTo.said)?"Don't answer it or name anyone: react to them asking that.":"Answer that."}`;
+  }else if(m.replyingTo?.speaker===botName){
+    out+=`\n${m.speaker} is reacting to what you said just before ("${m.replyingTo.said.slice(0,200)}"). It was your line, so stand by it and carry on from their reaction in one short line that makes sense after it.`;
+  }
+  if(words.length)out+=`\nIn their message, ${words.join(", ")}.`;
+  return out;
+}
+
+// ---- Variety. Her model gives nearly the same reply to the same message every time, however random
+// its settings, so each casual reply gets one way of responding, picked at random. ----
+
+const SERIOUS=/\b(?:passed\s+away|funeral|suicid\w*|kill\s+myself|self[- ]?harm|want\s+to\s+die|cancer|miscarr\w*|in\s+the\s+(?:hospital|er|icu)|panic\s+attack|broke\s+up\s+with\s+me|got\s+(?:fired|laid\s+off|evicted))\b|\b(?:dog|cat|pet|mom|dad|mother|father|grandma|grandpa|nana|abuela|abuelo|brother|sister|uncle|aunt|cousin|friend)\s+(?:just\s+)?(?:died|is\s+dying|is\s+dead)\b/i;
+export function seriousMessage(text:string):boolean{return SERIOUS.test(text)}
+const STATEMENT_ANGLES=[
+  "ask one blunt, specific question about it",
+  "push back on it a little",
+  "exaggerate it into something absurd",
+  "tease them about one specific detail of it",
+  "guess what actually happened or why, specifically",
+  "answer in two to four words",
+  "give a plain honest reaction with no joke at all",
+  "act like this is the least surprising news you've ever heard"
+];
+const QUESTION_ANGLES=[
+  "answer, then one blunt reason",
+  "answer in under five words",
+  "answer, then throw the question back at them"
+];
+/** Asking about her own taste: how she says it can vary, but the answer should stay the same. */
+export function asksHerTaste(text:string):boolean{
+  return /\b(?:ur|your|u|you|asa'?s)\b.{0,12}\bfav(?:ou?rite)?s?\b|\bdo\s+(?:u|you)\s+(?:like|prefer|hate|love)\b/i.test(text);
+}
+const PICK_ANGLES=["pick something specific and a bit unexpected, not the first thing that comes to mind","pick something oddly specific and commit to it","answer, then one blunt reason","roast them for needing to ask, then answer"];
+const GREETING=/^(?:(?:hey|hi|hello|yo+|sup|wsg|wsp|wyd|gm|gn|asa|bro|whats?'?s?\s+(?:good|up|poppin\w*|new)|what's\s+(?:good|up|new)|how\s+(?:are|r)\s+(?:you|u)|hows?\s+it\s+going|how's\s+it\s+going|good\s+(?:morning|night))[\s,!.?]*)+$/i;
+const GREETING_ANGLES=[
+  "act suspicious, like they only show up when they want something",
+  "skip the small talk and ask what they want",
+  "tease them about finally showing up",
+  "skip how you're doing and ask about something they've been playing or doing lately",
+  "greet them back in two or three words, nothing about yourself",
+  "act like they interrupted you"
+];
+/** One random way of responding to a casual message, or plain kindness when it's serious. */
+export function casualAngle(said:string, random=Math.random()):string{
+  if(seriousMessage(said))return "\nThis sounds serious. Drop the jokes and be genuinely kind, in one or two plain lines, without using their name.";
+  if(GREETING.test(said.trim()))return "\nThey're just saying hi. For this reply: "+at(GREETING_ANGLES,random)+". Don't say what you're up to.";
+  if(asksHerTaste(said))return "\nFor this reply: give your honest pick, the first one that comes to mind, with one blunt reason.";
+  const t=said.trim().toLowerCase().replace(/^(?:hey|yo|asa|bro|so)[,\s]+/g,"");
+  const open=/\bwhat should\b|\bfavou?rite\b|\brecommend\b|\bwhich\b|\bwhat (?:do|would) (?:u|you)\b/.test(t);
+  const question=/\?\s*$/.test(t)||/^(?:what|who|why|how|when|where|is|are|do|does|did|can|should|would|will|whats|what's)\b/.test(t);
+  return "\nFor this reply: "+at(open?PICK_ANGLES:question?QUESTION_ANGLES:STATEMENT_ANGLES,random)+". Keep it fitting what they said, and don't open with a stock phrase.";
+}
+/** True when a reply is the same as one of her recent ones, or opens with the same three words. */
+export function soundsRepeated(reply:string, recent:string[]):boolean{
+  const key=sameKey(reply);
+  if(!key)return false;
+  const opener=(k:string)=>k.split(" ").slice(0,3).join(" ");
+  const long=key.split(" ").length>3;
+  return recent.some(r=>{const k=sameKey(r);return k===key||(long&&k.split(" ").length>3&&opener(k)===opener(key))});
 }
 
 /** The real names she may pick from when a question asks her to name someone. */
